@@ -1,3 +1,4 @@
+import jwcrypto.jwk
 import pydantic
 import pytest
 
@@ -34,6 +35,13 @@ def test_should_return_created_new_account_if_not_exist(signed_request, director
     assert response.json()['status'] == 'valid'
     assert response.json()['contact'] == [_mail_address]
     assert response.json()['orders'] == response.headers['Location'] + '/orders'
+
+
+def test_should_create_account_with_p384_key(signed_request, directory):
+    key = jwcrypto.jwk.JWK.generate(kty='EC', crv='P-384')
+    response = signed_request(directory['newAccount'], signed_request.nonce, {}, key=key, alg='ES384')
+
+    assert response.status_code == 201, response.json()
 
 
 def test_should_create_account_with_empty_contact(signed_request, directory):

@@ -20,7 +20,7 @@ class RsaJwk(BaseModel):
 
 
 class EcJwk(BaseModel):
-    crv: Literal['P-256']
+    crv: Literal['P-256', 'P-384', 'P-521']
     x: Annotated[str, StringConstraints(min_length=1)]
     y: Annotated[str, StringConstraints(min_length=1)]
     kty: Literal['EC']
@@ -110,7 +110,7 @@ class SignedRequest:  # pylint: disable=too-few-public-methods
             key.import_key(**key_data)
         elif self.allow_new_account:
             if not protected_data.jwk:
-                raise ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='badPublicKey', detail='JWK must be RSA or EC P-256')
+                raise ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='badPublicKey', detail='JWK must be RSA or EC P-256, P-384 or P-521')
             account_id = None
             key = jwcrypto.jwk.JWK()
             key.import_key(**protected_data.jwk.model_dump())
