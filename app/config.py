@@ -144,6 +144,7 @@ class AcmeSettings(BaseSettings):
             except ValueError:
                 raise ValueError(f'Invalid entry "{entry}" in acme_target_ip_subnets, expected comma separated subnets, e.g. 192.168.1.0/24, fd00:db8::/64') from None
         return subnets
+
     @field_validator('validation_redirect_hosts', mode='before')
     @classmethod
     def parse_validation_redirect_hosts(cls, value: Any) -> Any:
@@ -196,6 +197,14 @@ class AcmeSettings(BaseSettings):
         return result
 
     @model_validator(mode='after')
+    def check_prevalidated_ip_subnets(self) -> 'AcmeSettings':
+        for account, subnets in self.prevalidated_ip_subnets.items():
+            for subnet in subnets:
+                if not any(subnet.version == target.version and subnet.subnet_of(target) for target in self.target_ip_subnets):
+                    raise ValueError(f'IP subnet "{subnet}" of account "{account}" in acme_prevalidated_ip_subnets is not within acme_target_ip_subnets')
+        return self
+
+    @model_validator(mode='after')
     def check_prevalidated_domains(self) -> 'AcmeSettings':
         normalized_domains: dict[str, frozenset[str]] = {}
         if not self.prevalidated_domains:
@@ -206,6 +215,13 @@ class AcmeSettings(BaseSettings):
         for account, domains in self.prevalidated_domains.items():
             valid_domains: set[str] = set()
             for domain in domains:
+                try:
+                    parse_ip(domain)
+                except ValidationError:
+                    pass
+                else:
+                    raise ValueError(f'IP address "{domain}" of account "{account}" must be configured in acme_prevalidated_ip_subnets')
+
                 try:
                     hostname = domain.encode('idna').decode('ascii')
                 except UnicodeError as exc:

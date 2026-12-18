@@ -98,9 +98,9 @@
             </td>
             <td>
                 <ul>
-                    {% for domain in cert.domains %}
+                    {% for identifier in cert.identifier_links %}
                     <li>
-                        <a href="https://{{domain}}" target="_blank" rel="noopener noreferrer">{{domain}}</a>
+                        <a href="{{identifier.url}}" target="_blank" rel="noopener noreferrer">{{identifier.value}}</a>
                     </li>
                     {% endfor %}
                 </ul>

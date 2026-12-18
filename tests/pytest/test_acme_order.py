@@ -22,6 +22,25 @@ def test_should_ignore_duplicated_domains(signed_request, directory):
     assert len(response.json()['authorizations']) == 2, response.json()
 
 
+def test_should_keep_same_value_identifiers_with_different_types(signed_request, directory, allowed_ip_subnets):
+    response = signed_request(directory['newAccount'], signed_request.nonce, {})
+    account_id = response.headers['Location']
+
+    response = signed_request(
+        directory['newOrder'],
+        response.headers['Replay-Nonce'],
+        {'identifiers': [{'type': 'dns', 'value': '192.0.2.1'}, {'type': 'ip', 'value': '192.0.2.1'}]},
+        account_id,
+    )
+
+    assert response.status_code == 201, response.json()
+    assert {(identifier['type'], identifier['value']) for identifier in response.json()['identifiers']} == {
+        ('dns', '192.0.2.1'),
+        ('ip', '192.0.2.1'),
+    }
+    assert len(response.json()['authorizations']) == 2, response.json()
+
+
 def test_should_reflect_order_on_create(signed_request, directory):
     response = signed_request(directory['newAccount'], signed_request.nonce, {})
     account_id = response.headers['Location']
@@ -97,7 +116,7 @@ def test_should_prevalidate_whitelisted_domains(signed_request, directory, caplo
         )
         assert response.json()['status'] == 'ready', response.json()
         assert 'mail address: admin@example.org' in caplog.text, caplog.text
-        assert 'prevalidated domains: host1.example.org)' in caplog.text.lower(), caplog.text
+        assert 'prevalidated domains/ips: host1.example.org)' in caplog.text.lower(), caplog.text
 
         caplog.clear()
         response = signed_request(
@@ -106,7 +125,7 @@ def test_should_prevalidate_whitelisted_domains(signed_request, directory, caplo
             {'identifiers': [{'type': 'dns', 'value': 'host1.example.org'}, {'type': 'dns', 'value': 'host2.example.org'}]},
             account_id,
         )
-        assert 'prevalidated domains: host1.example.org)' in caplog.text, caplog.text
+        assert 'prevalidated domains/ips: host1.example.org)' in caplog.text, caplog.text
         assert response.json()['status'] == 'pending', response.json()
         statuses = []
         for authz_url in response.json()['authorizations']:
@@ -226,15 +245,21 @@ def test_should_keep_declared_type_for_ip_like_dns_identifier(signed_request, di
     assert response.json()['identifiers'] == [{'type': 'dns', 'value': '192.0.2.1'}], response.json()
 
 
-def test_should_reject_identifiers_exceeding_max_length(signed_request, directory):
+@pytest.mark.parametrize(
+    ('value', 'reason'),
+    [
+        ('a' * 64 + '.example.org', 'DNS labels must be'),
+        ('a' * 254 + '.example.org', 'no longer than 253 characters'),
+    ],
+)
+def test_should_reject_invalid_dns_name_lengths(signed_request, directory, value, reason):
     response = signed_request(directory['newAccount'], signed_request.nonce, {})
     account_id = response.headers['Location']
 
-    # bounds the identifier length (and thus the regex input) to protect against pathological input
-    response = signed_request(directory['newOrder'], response.headers['Replay-Nonce'], {'identifiers': [{'type': 'dns', 'value': 'a' * 254 + '.example.org'}]}, account_id)
+    response = signed_request(directory['newOrder'], response.headers['Replay-Nonce'], {'identifiers': [{'type': 'dns', 'value': value}]}, account_id)
     assert response.status_code == 400
     assert response.json()['type'] == 'urn:ietf:params:acme:error:malformed'
-    assert 'exceeds max length' in response.json()['detail']
+    assert reason in response.json()['detail']
 
 
 def test_should_reject_ip_identifiers_by_default(signed_request, directory):

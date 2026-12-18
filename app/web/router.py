@@ -5,6 +5,7 @@ import db
 from config import settings
 from fastapi import APIRouter, HTTPException, Response, status
 from fastapi.responses import HTMLResponse
+from identifiers import https_url
 from jinja2 import Environment, FileSystemLoader
 from pydantic import StringConstraints
 
@@ -31,7 +32,7 @@ if settings.web.enable_public_log:
     @api.get('/certificates', response_class=HTMLResponse)
     async def certificate_log(domainfilter: str = '', certstatus: Literal['all', 'valid', 'invalid'] = 'all'):
         async with db.transaction(readonly=True) as sql:
-            certs = [
+            cert_records = [
                 record
                 async for record in sql(
                     """
@@ -41,7 +42,8 @@ if settings.web.enable_public_log:
                             (not_valid_after > now() and revoked_at is null) as is_valid,
                             (not_valid_after - not_valid_before) as lifetime,
                             (now() - not_valid_before) as age,
-                            array_agg(identifier_value order by identifier_value) as domains
+                            array_agg(identifier_type order by identifier_type, identifier_value) as identifier_types,
+                            array_agg(identifier_value order by identifier_type, identifier_value) as domains
                         from certificates cert
                         join authorizations authz on authz.order_id = cert.order_id
                         where ($1::text = '' or authz.identifier_value ilike '%' || $1::text || '%')
@@ -56,6 +58,15 @@ if settings.web.enable_public_log:
                     certstatus,
                 )
             ]
+            certs = [
+                {
+                    **record,
+                    'identifier_links': [
+                        {'value': value, 'url': https_url(identifier_type, value)} for identifier_type, value in zip(record['identifier_types'], record['domains'])
+                    ],
+                }
+                for record in cert_records
+            ]
         return await template_engine.get_template('cert-log.html').render_async(**default_params, certs=certs, certstatus=certstatus, domainfilter=domainfilter)
 
     @api.get('/certificates/{serial_number}', response_class=Response, responses={200: {'content': {'application/pem-certificate-chain': {}}}})
@@ -69,13 +80,14 @@ if settings.web.enable_public_log:
     @api.get('/domains', response_class=HTMLResponse)
     async def domain_log(domainfilter: str = '', domainstatus: Literal['all', 'valid', 'invalid'] = 'all'):
         async with db.transaction(readonly=True) as sql:
-            domains = [
+            domain_records = [
                 record
                 async for record in sql(
                     """
                     with data as (
                         select
-                            authz.identifier_value as domain_name,
+                            authz.identifier_type,
+                            authz.identifier_value,
                             min(cert.not_valid_before) as first_requested_at,
                             max(cert.not_valid_after) as expires_at,
                             (max(cert.not_valid_after) FILTER (WHERE revoked_at is null)) > now() AS is_valid
@@ -83,16 +95,17 @@ if settings.web.enable_public_log:
                         join authorizations authz on authz.order_id = ord.id
                         join certificates cert on cert.order_id = ord.id
                         where ($1::text = '' or authz.identifier_value ilike '%' || $1::text || '%')
-                        group by authz.identifier_value
+                        group by authz.identifier_type, authz.identifier_value
                     )
                     select * from data
                     where ($2 = 'all' or ($2 = 'valid' and is_valid) or ($2 = 'invalid' and not is_valid))
-                    order by domain_name
+                    order by identifier_type, identifier_value
                     """,
                     domainfilter.replace('*', '%'),
                     domainstatus,
                 )
             ]
+            domains = [{**record, 'url': https_url(record['identifier_type'], record['identifier_value'])} for record in domain_records]
         return await template_engine.get_template('domain-log.html').render_async(**default_params, domains=domains, domainstatus=domainstatus, domainfilter=domainfilter)
 else:
 

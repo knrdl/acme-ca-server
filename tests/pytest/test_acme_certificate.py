@@ -4,6 +4,7 @@ from unittest import mock
 
 import httpx2
 import jwcrypto
+import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding
 
@@ -248,3 +249,22 @@ def test_should_issue_certificate_for_mixed_domain_and_ip(signed_request, direct
     assert not san_ext.critical  # RFC 5280 §4.2.1.6: non-empty subject -> non-critical
     assert [str(name) for name in san_ext.value.get_values_for_type(x509.DNSName)] == ['host1.example.org']
     assert [str(ip) for ip in san_ext.value.get_values_for_type(x509.IPAddress)] == ['192.0.2.1']
+
+
+def test_should_not_confuse_dns_identifier_with_ip_san(monkeypatch):
+    import asyncio
+
+    from cryptography.hazmat.primitives.serialization import Encoding
+
+    monkeypatch.setenv('ca_enabled', 'false')
+    monkeypatch.setenv('external_url', 'https://localhost/')
+    monkeypatch.setenv('db_dsn', 'postgresql://test:test@localhost/test')
+
+    from acme.certificate.service import check_csr
+    from acme.exceptions import ACMEException
+
+    csr = build_ip_csr(['192.0.2.1'])
+    asyncio.run(check_csr(csr.public_bytes(Encoding.DER), ordered_identifiers=[('ip', '192.0.2.1')]))
+
+    with pytest.raises(ACMEException, match='identifiers in CSR'):
+        asyncio.run(check_csr(csr.public_bytes(Encoding.DER), ordered_identifiers=[('dns', '192.0.2.1')]))

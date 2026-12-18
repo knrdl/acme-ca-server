@@ -10,9 +10,9 @@ Otherwise, your websites may become unusable via HTTPS for visitors.
 Affected domains:
 
 <ul>
-    {% for domain in domains %}
+    {% for identifier in identifiers %}
     <li>
-        <a href="https://{{domain}}" target="_blank" rel="noopener noreferrer">{{domain}}</a>
+        <a href="{{identifier.url}}" target="_blank" rel="noopener noreferrer">{{identifier.value}}</a>
     </li>
     {% endfor %}
 </ul>

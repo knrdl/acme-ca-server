@@ -9,9 +9,9 @@ If this is not intended please check and fix your certificate renewal automation
 Affected domains:
 
 <ul>
-    {% for domain in domains %}
+    {% for identifier in identifiers %}
     <li>
-        <a href="https://{{domain}}" target="_blank" rel="noopener noreferrer">{{domain}}</a>
+        <a href="{{identifier.url}}" target="_blank" rel="noopener noreferrer">{{identifier.value}}</a>
     </li>
     {% endfor %}
 </ul>

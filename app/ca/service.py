@@ -12,12 +12,9 @@ from cryptography import x509
 from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric.types import PrivateKeyTypes
-from identifiers import parse_ip
+from identifiers import Identifier, parse_ip
 
 from .model import SignedCertInfo
-
-# an identifier is a (type, value) pair where type is 'dns' or 'ip'
-Identifier = tuple[str, str]
 
 
 async def sign_csr(csr: x509.CertificateSigningRequest, subject: Identifier, san_identifiers: list[Identifier]) -> SignedCertInfo:
@@ -107,7 +104,7 @@ def generate_cert_sync(  # pylint: disable=too-many-locals
     # RFC 5280 §4.2.1.6: when the subject is an empty sequence (IP-only certificates) the
     # subjectAltName extension must be marked critical; with a non-empty subject it should be non-critical
     san_critical = subject_type == 'ip'
-    
+
     # AKI is mandatory for certs which are not self-signed (and enforced by e.g. Python>=3.13 with VERIFY_X509_STRICT):
     # https://datatracker.ietf.org/doc/html/rfc5280#section-4.2.1.1
     try:
@@ -116,7 +113,7 @@ def generate_cert_sync(  # pylint: disable=too-many-locals
     except x509.ExtensionNotFound:
         # imported CA cert has no SKI, so derive the key identifier from the CA public key
         aki = x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_cert.public_key())  # type: ignore[arg-type]
-    
+
     cert_builder = (
         cert_builder.add_extension(x509.SubjectAlternativeName(general_names=general_names), critical=san_critical)
         .add_extension(

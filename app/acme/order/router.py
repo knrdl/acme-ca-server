@@ -7,18 +7,15 @@ import db
 from ca import service as ca_service
 from config import settings
 from fastapi import APIRouter, Depends, Response, status
-from identifiers import parse_ip
+from identifiers import Identifier, parse_ip
 from jwcrypto.common import base64url_decode
 from logger import logger
-from pydantic import AfterValidator, BaseModel, Field, StringConstraints, ValidationError, model_validator
+from pydantic import BaseModel, Field, StringConstraints, ValidationError, model_validator
 
 from ..certificate.service import SerialNumberConverter, check_csr
 from ..exceptions import ACMEException
 from ..middleware import RequestData, SignedRequest
 from .service import validate_dns_name
-
-# longest valid DNS name; also covers IPv6 literals (45 characters), bounds the regex input
-_MAX_IDENTIFIER_LENGTH = 253
 
 
 class NewOrderDomain(BaseModel):
@@ -27,14 +24,6 @@ class NewOrderDomain(BaseModel):
 
     @model_validator(mode='after')
     def check_identifier(self) -> 'NewOrderDomain':
-        if len(self.value) > _MAX_IDENTIFIER_LENGTH:  # todo
-            # enforced here (not via pydantic's max_length) so the client gets a clean ACME error
-            # instead of a ValidationError escaping the ACME error handling
-            raise ACMEException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                exctype='malformed',
-                detail=f'identifier exceeds max length of {_MAX_IDENTIFIER_LENGTH}: {len(self.value)}',
-            )
         if self.type == 'ip':
             # normalize to the canonical (compressed) representation
             try:
@@ -48,9 +37,12 @@ class NewOrderDomain(BaseModel):
                 raise ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='rejectedIdentifier', detail=f'ip address not within acme_target_ip_subnets: {self.value!r}')
         else:
             # a dns identifier is a domain name; the declared type is kept as-is (an IP literal may also be a valid DNS name)
-            # it only has to match the domain regex
             if not settings.acme.target_domain_regex_pattern.fullmatch(self.value):
                 raise ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='malformed', detail=f'domain does not match acme_target_domain_regex: {self.value!r}')
+            try:
+                validate_dns_name(self.value)
+            except ValueError as exc:
+                raise ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='malformed', detail=f'invalid DNS name: {exc}') from None
         return self
 
 
@@ -68,7 +60,7 @@ def order_response(
     *,
     status: str,
     expires_at: datetime,
-    identifiers: list[tuple[str, str]],
+    identifiers: list[Identifier],
     authz_ids: list[str],
     order_id: str,
     error: ACMEException | None = None,
@@ -101,34 +93,35 @@ async def submit_order(response: Response, data: Annotated[RequestData[NewOrderP
             new_nonce=data.new_nonce,
         )
 
-    domains: list[str] = list({identifier.value for identifier in data.payload.identifiers})  # deduplicate identifiers
-    identifier_types = {identifier.value: identifier.type for identifier in data.payload.identifiers}
+    # deduplicate identifiers while keeping order
+    identifiers = list(dict.fromkeys((identifier.type, identifier.value) for identifier in data.payload.identifiers))
 
-    def generate_tokens_sync(domains):
+    def generate_tokens_sync(identifiers: list[Identifier]):
         order_id = secrets.token_urlsafe(16)
-        authz_ids = {domain: secrets.token_urlsafe(16) for domain in domains}
-        chal_ids = {domain: secrets.token_urlsafe(16) for domain in domains}
-        chal_tkns = {domain: secrets.token_urlsafe(32) for domain in domains}
+        authz_ids = {identifier: secrets.token_urlsafe(16) for identifier in identifiers}
+        chal_ids = {identifier: secrets.token_urlsafe(16) for identifier in identifiers}
+        chal_tkns = {identifier: secrets.token_urlsafe(32) for identifier in identifiers}
         return order_id, authz_ids, chal_ids, chal_tkns
 
-    order_id, authz_ids, chal_ids, chal_tkns = await asyncio.to_thread(generate_tokens_sync, domains)
+    order_id, authz_ids, chal_ids, chal_tkns = await asyncio.to_thread(generate_tokens_sync, identifiers)
 
-    # domains which are whitelisted for this account are validated without a challenge
+    # identifiers which are whitelisted for this account are validated without a challenge
     account_thumbprint = data.key.thumbprint()
     allowed_prevalid_domains = settings.acme.prevalidated_domains.get(account_thumbprint, frozenset())
 
-    def is_prevalidated(identifier: str) -> bool:
-        if identifier_types.get(identifier) == 'ip':
-            return settings.acme.is_ip_prevalidated(account_thumbprint, parse_ip(identifier))
-        return identifier.lower() in allowed_prevalid_domains
+    def is_prevalidated(identifier: Identifier) -> bool:
+        identifier_type, value = identifier
+        if identifier_type == 'ip':
+            return settings.acme.is_ip_prevalidated(account_thumbprint, parse_ip(value))
+        return value.lower() in allowed_prevalid_domains
 
-    prevalidated_domains = frozenset(domain for domain in domains if is_prevalidated(domain))
-    initial_order_status = 'pending' if any(domain not in prevalidated_domains for domain in domains) else 'ready'
+    prevalidated_identifiers = frozenset(identifier for identifier in identifiers if is_prevalidated(identifier))
+    initial_order_status = 'pending' if any(identifier not in prevalidated_identifiers for identifier in identifiers) else 'ready'
     logger.debug(
-        'new order (account: %s, jwk thumbprint: %s, prevalidated domains: %s, initial order status: %s)',
+        'new order (account: %s, jwk thumbprint: %s, prevalidated domains/ips: %s, initial order status: %s)',
         data.account_id,
         account_thumbprint,
-        sorted(prevalidated_domains),
+        sorted(prevalidated_identifiers),
         initial_order_status,
     )
 
@@ -141,36 +134,51 @@ async def submit_order(response: Response, data: Annotated[RequestData[NewOrderP
         )
         await sql.execmany(
             """insert into authorizations (id, order_id, identifier_value, identifier_type, status) values ($1, $2, $3, $4, $5)""",
-            *[(authz_ids[domain], order_id, domain, identifier_types[domain], 'valid' if domain in prevalidated_domains else 'pending') for domain in domains],
+            *[
+                (
+                    authz_ids[(identifier_type, value)],
+                    order_id,
+                    value,
+                    identifier_type,
+                    'valid' if (identifier_type, value) in prevalidated_identifiers else 'pending',
+                )
+                for identifier_type, value in identifiers
+            ],
         )
         await sql.execmany(
             """
             insert into challenges (id, authz_id, token, status, validated_at) values ($1, $2, $3, $4, case when $5 then now() end)
             """,
             *[
-                (chal_ids[domain], authz_ids[domain], chal_tkns[domain], 'valid' if domain in prevalidated_domains else 'pending', domain in prevalidated_domains)
-                for domain in domains
+                (
+                    chal_ids[identifier],
+                    authz_ids[identifier],
+                    chal_tkns[identifier],
+                    'valid' if identifier in prevalidated_identifiers else 'pending',
+                    identifier in prevalidated_identifiers,
+                )
+                for identifier in identifiers
             ],
         )
 
-    if prevalidated_domains:
+    if prevalidated_identifiers:
         async with db.transaction(readonly=True) as sql:
             mail_addr = await sql.value("""select mail from accounts where id = $1""", data.account_id)
         logger.info(
-            'order with prevalidated domains submitted (order: %s, account: %s, mail address: %s, jwk thumbprint: %s, prevalidated domains: %s)',
+            'order with prevalidated domains/ips submitted (order: %s, account: %s, mail address: %s, jwk thumbprint: %s, prevalidated domains/ips: %s)',
             order_id,
             data.account_id,
             mail_addr,
             account_thumbprint,
-            ', '.join(sorted(prevalidated_domains)),
+            ', '.join(value for _, value in sorted(prevalidated_identifiers)),
         )
 
     response.headers['Location'] = f'{settings.external_url}acme/orders/{order_id}'
     return order_response(
         status=order_status,
         expires_at=expires_at,
-        identifiers=[(identifier_types[domain], domain) for domain in domains],
-        authz_ids=authz_ids.values(),
+        identifiers=identifiers,
+        authz_ids=list(authz_ids.values()),
         order_id=order_id,
     )
 
@@ -247,13 +255,12 @@ async def finalize_order(response: Response, order_id: str, data: Annotated[Requ
                 """select id, identifier_value, identifier_type from authorizations where order_id = $1 and status = 'valid'""", order_id
             )
         ]
-    domains = [value for authz_id, value, _ in records]
+    ordered_identifiers = [(identifier_type, value) for _, value, identifier_type in records]
     authz_ids = [authz_id for authz_id, _, _ in records]
-    identifier_types = [identifier_type for _, _, identifier_type in records]
 
     csr_bytes = base64url_decode(data.payload.csr)
 
-    csr, csr_pem, subject, san_identifiers = await check_csr(csr_bytes, ordered_domains=domains, new_nonce=data.new_nonce)
+    csr, csr_pem, subject, san_identifiers = await check_csr(csr_bytes, ordered_identifiers=ordered_identifiers, new_nonce=data.new_nonce)
 
     err: None | ACMEException
 
@@ -300,7 +307,7 @@ async def finalize_order(response: Response, order_id: str, data: Annotated[Requ
     return order_response(
         status=order_status,
         expires_at=expires_at,
-        identifiers=[(identifier_type, domain) for identifier_type, domain in zip(identifier_types, domains)],
+        identifiers=ordered_identifiers,
         authz_ids=authz_ids,
         order_id=order_id,
         not_valid_before=not_valid_before,

@@ -149,10 +149,33 @@ def test_should_default_to_no_prevalidated_ip_subnets(testclient):
 def test_should_parse_prevalidated_ip_subnets(testclient):
     from config import AcmeSettings
 
-    settings = AcmeSettings(prevalidated_ip_subnets='acc1:192.168.1.0/24, fd00:db8::/64\nacc2:10.0.0.0/8')
+    settings = AcmeSettings(
+        target_ip_subnets='192.168.0.0/16, fd00::/8, 10.0.0.0/8',
+        prevalidated_ip_subnets='acc1:192.168.1.0/24, fd00:db8::/64\nacc2:10.0.0.0/8',
+    )
 
     assert {str(subnet) for subnet in settings.prevalidated_ip_subnets['acc1']} == {'192.168.1.0/24', 'fd00:db8::/64'}
     assert {str(subnet) for subnet in settings.prevalidated_ip_subnets['acc2']} == {'10.0.0.0/8'}
+
+
+@pytest.mark.parametrize(
+    ('target_ip_subnets', 'prevalidated_ip_subnets'),
+    [
+        ('', 'acc1:192.0.2.0/24'),
+        ('192.0.2.0/24', 'acc1:192.0.3.0/24'),
+        ('192.0.2.0/24', 'acc1:192.0.0.0/16'),
+        ('192.0.2.0/24', 'acc1:2001:db8::/32'),
+    ],
+)
+def test_should_reject_prevalidated_ip_subnets_outside_target_ip_subnets(monkeypatch, target_ip_subnets, prevalidated_ip_subnets):
+    monkeypatch.setenv('ca_enabled', 'false')
+    monkeypatch.setenv('external_url', 'https://localhost/')
+    monkeypatch.setenv('db_dsn', 'postgresql://test:test@localhost/test')
+
+    from config import AcmeSettings
+
+    with pytest.raises(ValidationError, match='not within acme_target_ip_subnets'):
+        AcmeSettings(target_ip_subnets=target_ip_subnets, prevalidated_ip_subnets=prevalidated_ip_subnets)
 
 
 @pytest.mark.parametrize('value', ['acc1', 'acc1:', ':192.168.1.0/24', 'acc1:192.168.1.0/24\nbroken', 'acc1:not-a-subnet'])
@@ -161,6 +184,8 @@ def test_should_reject_malformed_prevalidated_ip_subnets(testclient, value):
 
     with pytest.raises(ValidationError, match='Invalid entry'):
         AcmeSettings(prevalidated_ip_subnets=value)
+
+
 @pytest.mark.parametrize(
     'domain',
     [

@@ -52,7 +52,7 @@ def test_should_add_key_identifiers_to_issued_certificate(testclient, ca_with_sk
     ca_cert, ca_key = _build_ca(with_ski=ca_with_ski)
     csr = build_csr([_host, _host])
 
-    cert, _ = generate_cert_sync(ca_key=ca_key, ca_cert=ca_cert, csr=csr, subject_domain=_host, san_domains=[_host])
+    cert, _ = generate_cert_sync(ca_key=ca_key, ca_cert=ca_cert, csr=csr, subject=('dns', _host), san_identifiers=[('dns', _host)])
 
     ski = cert.extensions.get_extension_for_class(x509.SubjectKeyIdentifier)
     assert not ski.critical
@@ -71,7 +71,7 @@ def test_issued_certificate_should_pass_strict_chain_verification(testclient):
 
     ca_cert, ca_key = _build_ca(with_ski=True)
 
-    cert, _ = generate_cert_sync(ca_key=ca_key, ca_cert=ca_cert, csr=build_csr([_host, _host]), subject_domain=_host, san_domains=[_host])
+    cert, _ = generate_cert_sync(ca_key=ca_key, ca_cert=ca_cert, csr=build_csr([_host, _host]), subject=('dns', _host), san_identifiers=[('dns', _host)])
 
     # the RFC 5280 / CA/B Forum profile enforced by cryptography requires the AKI on end-entity certificates
     verifier = PolicyBuilder().store(Store([ca_cert])).build_server_verifier(x509.DNSName(_host))

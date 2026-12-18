@@ -5,6 +5,7 @@ from typing import Literal
 
 from aiosmtplib import SMTP
 from config import settings
+from identifiers import Identifier, https_url
 from jinja2 import Environment, FileSystemLoader
 from logger import logger
 
@@ -17,6 +18,15 @@ default_params = {  # pylint: disable=duplicate-code
 }
 
 Templates = Literal['cert-expired-info', 'cert-expires-warning', 'new-account-info']
+
+
+def _identifier_link(identifier: Identifier) -> dict[str, str]:
+    identifier_type, value = identifier
+    return {'value': value, 'url': https_url(identifier_type, value)}
+
+
+def _identifier_links(identifiers: list[Identifier]) -> list[dict[str, str]]:
+    return [_identifier_link(identifier) for identifier in identifiers]
 
 
 async def send_mail(receiver: str, template: Templates, subject_vars: dict | None = None, body_vars: dict | None = None):
@@ -62,12 +72,12 @@ async def send_new_account_info_mail(receiver: str):
     await send_mail(receiver, 'new-account-info')
 
 
-async def send_certs_will_expire_warn_mail(*, receiver: str, domains: list[str], expires_at: datetime, serial_number: str):
+async def send_certs_will_expire_warn_mail(*, receiver: str, identifiers: list[Identifier], expires_at: datetime, serial_number: str):
     await send_mail(
         receiver,
         'cert-expires-warning',
         body_vars={
-            'domains': domains,
+            'identifiers': _identifier_links(identifiers),
             'expires_at': expires_at,
             'serial_number': serial_number,
             'expires_in_days': (expires_at - datetime.now(timezone.utc)).days,
@@ -75,12 +85,12 @@ async def send_certs_will_expire_warn_mail(*, receiver: str, domains: list[str],
     )
 
 
-async def send_certs_expired_info_mail(*, receiver: str, domains: list[str], expires_at: datetime, serial_number: str):
+async def send_certs_expired_info_mail(*, receiver: str, identifiers: list[Identifier], expires_at: datetime, serial_number: str):
     await send_mail(
         receiver,
         'cert-expired-info',
         body_vars={
-            'domains': domains,
+            'identifiers': _identifier_links(identifiers),
             'expires_at': expires_at,
             'serial_number': serial_number,
         },
