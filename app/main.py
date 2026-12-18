@@ -59,6 +59,7 @@ if settings.web.enabled:
 
 
 @app.exception_handler(RequestValidationError)
+@app.exception_handler(ValidationError)
 @app.exception_handler(HTTPException)
 @app.exception_handler(ACMEException)
 @app.exception_handler(Exception)

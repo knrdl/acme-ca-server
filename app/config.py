@@ -150,10 +150,18 @@ class AcmeSettings(BaseSettings):
             valid_domains: set[str] = set()
             for domain in domains:
                 try:
-                    hostname = validate_dns_name(domain.encode('idna').decode('ascii'))
+                    hostname = domain.encode('idna').decode('ascii')
+                except UnicodeError as exc:
+                    raise ValueError(f'Domain "{domain}" of account "{account}" is not a valid DNS hostname: {exc}') from exc
+                matches_target_domain_regex = self.target_domain_regex_pattern.fullmatch(hostname) is not None
+                try:
+                    validate_dns_name(hostname)
                 except ValueError as exc:
-                    raise ValueError(f'Domain "{domain}" of account "{account}" is not a valid hostname') from exc
-                if not self.target_domain_regex_pattern.fullmatch(hostname):
+                    message = f'Domain "{domain}" of account "{account}" is not a valid DNS hostname: {exc}'
+                    if not matches_target_domain_regex:
+                        message += ' and does not match acme_target_domain_regex'
+                    raise ValueError(message) from exc
+                if not matches_target_domain_regex:
                     raise ValueError(f'Domain "{domain}" of account "{account}" in acme_prevalidated_domains does not match acme_target_domain_regex')
                 valid_domains.add(hostname)
             normalized_domains[account] = frozenset(valid_domains)

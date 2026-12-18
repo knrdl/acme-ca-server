@@ -42,7 +42,7 @@ def test_should_reject_malformed_prevalidated_domains(testclient, value):
 def test_should_reject_multiple_accounts_on_one_prevalidated_domain_line(testclient):
     from config import AcmeSettings
 
-    with pytest.raises(ValidationError, match='not a valid hostname'):
+    with pytest.raises(ValidationError, match='not a valid DNS hostname'):
         AcmeSettings(prevalidated_domains='acc1:host1.example.org,acc2:host2.example.org')
 
 
