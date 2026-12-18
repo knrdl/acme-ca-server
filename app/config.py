@@ -7,7 +7,7 @@ from typing import Annotated, Any, Literal
 
 from __about__ import __project_url__, __version__
 from logger import logger
-from pydantic import AnyHttpUrl, EmailStr, PostgresDsn, SecretStr, field_validator, model_validator
+from pydantic import AnyHttpUrl, EmailStr, PostgresDsn, SecretStr, StringConstraints, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 USER_AGENT = f'acme-ca-server/{__version__}' + (f' (+{__project_url__})' if __project_url__ else '')
@@ -90,7 +90,10 @@ class AcmeSettings(BaseSettings):
     target_domain_regex: Pattern = re.compile(r'[^\*]+\.[^\.]+')  # disallow wildcard
 
     # one line per account: <account jwk thumbprint>:<domain a>,<domain b>
-    prevalidated_domains: Annotated[dict[str, frozenset[str]], NoDecode] = {}
+    prevalidated_domains: Annotated[
+        dict[str, frozenset[Annotated[str, StringConstraints(to_lower=True)]]],
+        NoDecode,
+    ] = {}
 
     model_config = SettingsConfigDict(env_prefix='acme_', secrets_dir='/run/secrets')
 
@@ -129,7 +132,7 @@ class AcmeSettings(BaseSettings):
                 continue
             account, sep, domains = entry.partition(':')
             account = account.strip()
-            domain_set = {domain.strip().lower() for domain in domains.split(',') if domain.strip()}
+            domain_set = {domain.strip() for domain in domains.split(',') if domain.strip()}
             if not sep or not account or not domain_set:
                 raise ValueError(f'Invalid entry "{entry.strip()}" in acme_prevalidated_domains, expected format: one line per account, <account>:<domain a>,<domain b>')
             result.setdefault(account, set()).update(domain_set)
@@ -137,10 +140,24 @@ class AcmeSettings(BaseSettings):
 
     @model_validator(mode='after')
     def check_prevalidated_domains(self) -> 'AcmeSettings':
+        normalized_domains: dict[str, frozenset[str]] = {}
+        if not self.prevalidated_domains:
+            return self
+
+        from acme.order.service import validate_dns_name  # pylint: disable=import-outside-toplevel
+
         for account, domains in self.prevalidated_domains.items():
+            valid_domains: set[str] = set()
             for domain in domains:
-                if not self.target_domain_regex_pattern.fullmatch(domain):
+                try:
+                    hostname = validate_dns_name(domain.encode('idna').decode('ascii'))
+                except ValueError as exc:
+                    raise ValueError(f'Domain "{domain}" of account "{account}" is not a valid hostname') from exc
+                if not self.target_domain_regex_pattern.fullmatch(hostname):
                     raise ValueError(f'Domain "{domain}" of account "{account}" in acme_prevalidated_domains does not match acme_target_domain_regex')
+                valid_domains.add(hostname)
+            normalized_domains[account] = frozenset(valid_domains)
+        self.prevalidated_domains = normalized_domains
         return self
 
 

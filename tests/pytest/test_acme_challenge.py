@@ -86,6 +86,46 @@ def test_challenge_validation_deadline(testclient: TestClient, monkeypatch, acco
     assert exc_info.value.detail == 'challenge validation deadline exceeded'
 
 
+def test_challenge_validation_requests_lowercase_ascii_hostname(monkeypatch, account_jwk):
+    from acme.challenge import service
+
+    token = 'abc_DEF-123'
+    requested_urls = []
+
+    class Response:
+        status_code = 200
+        is_redirect = False
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            pass
+
+        async def aiter_bytes(self, *, chunk_size):
+            yield f'{token}.{account_jwk.thumbprint()}'.encode()
+
+    class Client:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            pass
+
+        def stream(self, method, url):
+            requested_urls.append((method, str(url)))
+            return Response()
+
+    monkeypatch.setattr(service.httpx2, 'AsyncClient', Client)
+
+    asyncio.run(service._check_challenge_is_fulfilled(domain='xn--mnchen-3ya.example', token=token, jwk=account_jwk))
+
+    assert requested_urls == [('GET', f'http://xn--mnchen-3ya.example:80/.well-known/acme-challenge/{token}')]
+
+
 def test_challenge_validation_rejects_oversized_response(testclient: TestClient, monkeypatch, account_jwk):
     from acme.challenge import service
     from acme.exceptions import ACMEException

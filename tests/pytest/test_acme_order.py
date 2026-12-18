@@ -1,3 +1,6 @@
+import pytest
+
+
 def test_should_ignore_duplicated_domains(signed_request, directory):
     response = signed_request(directory['newAccount'], signed_request.nonce, {})
     account_id = response.headers['Location']
@@ -138,6 +141,56 @@ def test_should_lowercase_domains(signed_request, directory):
         response = signed_request(authz_url, response.headers['Replay-Nonce'], '', account_id)
         authz_values.append(response.json()['identifier']['value'])
     assert sorted(authz_values) == ['host1.example.org', 'host2.example.org']
+
+
+def test_should_reject_invalid_dns_name(signed_request, directory):
+    response = signed_request(directory['newAccount'], signed_request.nonce, {})
+    account_id = response.headers['Location']
+
+    response = signed_request(
+        directory['newOrder'],
+        response.headers['Replay-Nonce'],
+        {'identifiers': [{'type': 'dns', 'value': 'bad label.example.org'}]},
+        account_id,
+    )
+
+    assert response.status_code == 422
+    assert response.json()['type'] == 'urn:ietf:params:acme:error:malformed'
+
+
+@pytest.mark.parametrize(
+    'domain',
+    [
+        'bad label.example.org',
+        '-host.example.org',
+        'host-.example.org',
+        'host..example.org',
+        'host.example.org.',
+        'a' * 64 + '.example.org',
+        'host.example.org' + 'a' * 240,
+        'host_name.example.org',
+        'münchen.example.org',
+    ],
+)
+def test_new_order_domain_requires_valid_dns_name(domain):
+    from acme.order.router import NewOrderDomain
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        NewOrderDomain(type='dns', value=domain)
+
+
+@pytest.mark.parametrize('domain', ['a' * 63 + '.example.org', '.'.join(['a' * 63] * 3 + ['a' * 61])])
+def test_new_order_domain_accepts_valid_dns_name_length_limits(domain):
+    from acme.order.router import NewOrderDomain
+
+    assert NewOrderDomain(type='dns', value=domain).value == domain
+
+
+def test_new_order_domain_accepts_idna_a_label():
+    from acme.order.router import NewOrderDomain
+
+    assert NewOrderDomain(type='dns', value='XN--MNCHEN-3YA.example.org').value == 'xn--mnchen-3ya.example.org'
 
 
 def test_should_view_and_deactivate_authorization(signed_request, directory):

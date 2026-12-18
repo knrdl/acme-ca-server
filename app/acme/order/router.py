@@ -9,16 +9,17 @@ from config import settings
 from fastapi import APIRouter, Depends, Response, status
 from jwcrypto.common import base64url_decode
 from logger import logger
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 
 from ..certificate.service import SerialNumberConverter, check_csr
 from ..exceptions import ACMEException
 from ..middleware import RequestData, SignedRequest
+from .service import validate_dns_name
 
 
 class NewOrderDomain(BaseModel):
     type: Literal['dns']  # noqa: A003 (allow shadowing builtin "type")
-    value: Annotated[str, StringConstraints(to_lower=True, pattern=settings.acme.target_domain_regex_pattern)]
+    value: Annotated[str, StringConstraints(to_lower=True, pattern=settings.acme.target_domain_regex_pattern), AfterValidator(validate_dns_name)]
 
 
 class NewOrderPayload(BaseModel):

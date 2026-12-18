@@ -39,6 +39,13 @@ def test_should_reject_malformed_prevalidated_domains(testclient, value):
         AcmeSettings(prevalidated_domains=value)
 
 
+def test_should_reject_multiple_accounts_on_one_prevalidated_domain_line(testclient):
+    from config import AcmeSettings
+
+    with pytest.raises(ValidationError, match='not a valid hostname'):
+        AcmeSettings(prevalidated_domains='acc1:host1.example.org,acc2:host2.example.org')
+
+
 @pytest.mark.parametrize('field', ['mail_target_regex', 'target_domain_regex'])
 def test_should_warn_about_regex_patterns_that_are_not_lowercase(field: Literal['mail_target_regex', 'target_domain_regex'], caplog):
     from config import AcmeSettings
@@ -93,6 +100,55 @@ def test_should_reject_prevalidated_domains_not_matching_target_domain_regex(tes
 
     with pytest.raises(ValidationError, match='does not match acme_target_domain_regex'):
         AcmeSettings(target_domain_regex=r'[^\*]+\.example\.org', prevalidated_domains='acc1:host1.example.net')
+
+
+@pytest.mark.parametrize(
+    'domain',
+    [
+        'bad label.example.org',
+        '-host.example.org',
+        'host-.example.org',
+        'host..example.org',
+        'host.example.org.',
+        'a' * 64 + '.example.org',
+        'host.example.org' + 'a' * 240,
+        'host_name.example.org',
+    ],
+)
+def test_should_reject_invalid_prevalidated_dns_names(domain):
+    from config import AcmeSettings
+
+    with pytest.raises(ValidationError, match='DNS'):
+        AcmeSettings(prevalidated_domains=f'acc1:{domain}')
+
+
+def test_should_accept_valid_prevalidated_dns_name():
+    from config import AcmeSettings
+
+    settings = AcmeSettings(prevalidated_domains='acc1:host-1.example.org\nacc2:xn--mnchen-3ya.example.org\nacc3:münchen.example.org')
+
+    assert settings.prevalidated_domains == {
+        'acc1': frozenset({'host-1.example.org'}),
+        'acc2': frozenset({'xn--mnchen-3ya.example.org'}),
+        'acc3': frozenset({'xn--mnchen-3ya.example.org'}),
+    }
+
+
+def test_should_normalize_directly_provided_prevalidated_domains():
+    from config import AcmeSettings
+
+    settings = AcmeSettings(prevalidated_domains={'acc1': frozenset({'HOST-1.example.org', 'München.example.org'})})
+
+    assert settings.prevalidated_domains == {'acc1': frozenset({'host-1.example.org', 'xn--mnchen-3ya.example.org'})}
+
+
+@pytest.mark.parametrize('domain', ['a' * 63 + '.example.org', '.'.join(['a' * 63] * 3 + ['a' * 61])])
+def test_should_accept_dns_name_length_limits(domain):
+    from config import AcmeSettings
+
+    settings = AcmeSettings(prevalidated_domains=f'acc1:{domain}')
+
+    assert settings.prevalidated_domains == {'acc1': frozenset({domain})}
 
 
 def test_should_accept_prevalidated_domains_matching_custom_target_domain_regex(testclient):
