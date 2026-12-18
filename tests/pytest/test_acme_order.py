@@ -97,6 +97,32 @@ def test_should_handle_unknown_orders(signed_request, directory):
     assert response.json() == view_order_err
 
 
+def test_should_view_and_deactivate_authorization(signed_request, directory):
+    response = signed_request(directory['newAccount'], signed_request.nonce, {})
+    account_id = response.headers['Location']
+
+    response = signed_request(
+        directory['newOrder'],
+        response.headers['Replay-Nonce'],
+        {'identifiers': [{'type': 'dns', 'value': 'host1.example.org'}]},
+        account_id,
+    )
+    assert response.status_code == 201, response.json()
+    authz_url = response.json()['authorizations'][0]
+
+    response = signed_request(authz_url, response.headers['Replay-Nonce'], '', account_id)
+    assert response.status_code == 200, response.json()
+    assert response.json()['status'] == 'pending'
+
+    response = signed_request(authz_url, response.headers['Replay-Nonce'], {}, account_id)
+    assert response.status_code == 200, response.json()
+    assert response.json()['status'] == 'pending'
+
+    response = signed_request(authz_url, response.headers['Replay-Nonce'], {'status': 'deactivated'}, account_id)
+    assert response.status_code == 200, response.json()
+    assert response.json()['status'] == 'deactivated'
+
+
 def test_should_prevalidate_whitelisted_domains(signed_request, directory, caplog):
     import logging
 
@@ -235,6 +261,28 @@ def test_should_reject_non_dns_values_as_dns_identifiers(signed_request, directo
     assert 'does not match acme_target_domain_regex' in response.json()['detail']
 
 
+@pytest.mark.parametrize(
+    'value',
+    [
+        'bad label.example.org',
+        '-host.example.org',
+        'host-.example.org',
+        'host..example.org',
+        'host.example.org.',
+        'host_name.example.org',
+        'münchen.example.org',
+    ],
+)
+def test_should_reject_invalid_dns_identifiers(signed_request, directory, value):
+    response = signed_request(directory['newAccount'], signed_request.nonce, {})
+    account_id = response.headers['Location']
+
+    response = signed_request(directory['newOrder'], response.headers['Replay-Nonce'], {'identifiers': [{'type': 'dns', 'value': value}]}, account_id)
+    assert response.status_code == 400
+    assert response.headers['Content-Type'] == 'application/problem+json'
+    assert response.json()['type'] == 'urn:ietf:params:acme:error:malformed'
+
+
 def test_should_keep_declared_type_for_ip_like_dns_identifier(signed_request, directory, allowed_ip_subnets):
     response = signed_request(directory['newAccount'], signed_request.nonce, {})
     account_id = response.headers['Location']
@@ -260,6 +308,23 @@ def test_should_reject_invalid_dns_name_lengths(signed_request, directory, value
     assert response.status_code == 400
     assert response.json()['type'] == 'urn:ietf:params:acme:error:malformed'
     assert reason in response.json()['detail']
+
+
+@pytest.mark.parametrize(
+    ('value', 'expected'),
+    [
+        ('a' * 63 + '.example.org', 'a' * 63 + '.example.org'),
+        ('.'.join(['a' * 63] * 3 + ['a' * 61]), '.'.join(['a' * 63] * 3 + ['a' * 61])),
+        ('XN--MNCHEN-3YA.example.org', 'xn--mnchen-3ya.example.org'),
+    ],
+)
+def test_should_accept_valid_dns_name_lengths_and_idna_a_labels(signed_request, directory, value, expected):
+    response = signed_request(directory['newAccount'], signed_request.nonce, {})
+    account_id = response.headers['Location']
+
+    response = signed_request(directory['newOrder'], response.headers['Replay-Nonce'], {'identifiers': [{'type': 'dns', 'value': value}]}, account_id)
+    assert response.status_code == 201, response.json()
+    assert response.json()['identifiers'] == [{'type': 'dns', 'value': expected}], response.json()
 
 
 def test_should_reject_ip_identifiers_by_default(signed_request, directory):
