@@ -10,7 +10,7 @@ cd "$SCRIPT_DIR"
 reset_generated_dir() {
      local name=$1
      case "$name" in
-          certbot|caddydata|uacmedata|acmeshdata|uacme_prevalidated) ;;
+          certbot|caddydata|traefikdata|uacmedata|acmeshdata|uacme_prevalidated) ;;
           *) echo "Refusing to reset unexpected directory: $name" >&2; return 1 ;;
      esac
 
@@ -26,6 +26,8 @@ cleanup() {
      docker rm -f -v test_mail >/dev/null 2>&1 || true
      docker rm -f -v test_ip_listener >/dev/null 2>&1 || true
      docker rm -f -v test_caddy >/dev/null 2>&1 || true
+     docker rm -f -v test_traefik >/dev/null 2>&1 || true
+     docker rm -f -v test_acme_proxy >/dev/null 2>&1 || true
      docker rm -f -v test_certbot1a >/dev/null 2>&1 || true
      docker rm -f -v test_certbot1b >/dev/null 2>&1 || true
      docker rm -f -v test_certbot2 >/dev/null 2>&1 || true
@@ -55,6 +57,7 @@ trap cleanup EXIT
 cleanup
 reset_generated_dir certbot
 reset_generated_dir caddydata
+reset_generated_dir traefikdata
 reset_generated_dir uacmedata
 reset_generated_dir acmeshdata
 reset_generated_dir uacme_prevalidated
@@ -97,7 +100,7 @@ function start_server() {
         -e DB_DSN="postgresql://postgres:secret@test_db/postgres" \
         -e MAIL_ENABLED=true -e MAIL_HOST=test_mail -e MAIL_ENCRYPTION=plain -e MAIL_SENDER=acme@example.org \
         -e web_enable_public_log=true \
-        -e EXTERNAL_URL="http://acme.example.org:8080" \
+        -e EXTERNAL_URL="${ACME_EXTERNAL_URL:-http://acme.example.org:8080}" \
         -e ACME_TARGET_IP_SUBNETS="$TEST_NET_SUBNET" \
         -e CA_ENCRYPTION_KEY="DaxNj1bTiCsk6aQiY43hz2jDqBZAU5kta1uNBzp_yqo=" \
         "$@" \
@@ -223,27 +226,60 @@ run_expect_failure "Certbot 5a" docker run --rm --pull always --name test_certbo
      --domains host1.example.org --domains host2.example.org 2>&1 | grep urn:ietf:params:acme:error:malformed
 
 
-# TODO: disable traefik as lego requires a HTTPS server now
 # Traefik
+echo "Traefik 1"
 
-# rm -rf traefikdata
-# mkdir traefikdata
+stop_server
 
-# echo "Traefik 1"
-# docker run -dit --rm --pull always --name test_traefik --net test_net -v "$PWD/traefik.yaml:/file.yaml:ro" -v "$PWD/traefikdata:/acme" -p8082:80 -p8083:8080 \
-#         --network-alias host20.example.org docker.io/traefik:latest --log.level=DEBUG --providers.file.filename=/file.yaml --api.insecure=true --api.dashboard=true \
-#         --entrypoints.web.address=:80 --entrypoints.web-secure.address=:443 \
-#           --certificatesresolvers.myresolver.acme.email=traefik@example.org \
-#           --certificatesresolvers.myresolver.acme.storage=/acme/acme.json \
-#           --certificatesresolvers.myresolver.acme.httpChallenge.entryPoint=web \
-#           --certificatesresolvers.myresolver.acme.caServer=http://acme.example.org:8080/acme/directory
+openssl req -new -newkey rsa:2048 -nodes \
+     -keyout traefikdata/proxy.key -out traefikdata/proxy.csr \
+     -subj "/C=XX/O=Test/CN=acme-https.example.org"
+openssl x509 -req -in traefikdata/proxy.csr -CA ca.pem -CAkey ca.key \
+     -CAserial traefikdata/ca.srl -CAcreateserial -out traefikdata/proxy.crt -days 365 \
+     -extfile <(printf 'basicConstraints=CA:FALSE\nsubjectAltName=DNS:acme-https.example.org\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n')
+chmod a+r traefikdata/proxy.crt
+printf '{}' > traefikdata/acme.json
+chmod 600 traefikdata/acme.json
 
-# while true; do
-#         cat traefikdata/acme.json | jq '.myresolver.Certificates[0].domain.main == "host20.example.org"' | grep 'true' && break
-#         sleep 1
-# done
+ACME_EXTERNAL_URL=https://acme-https.example.org start_server
 
-# docker kill test_traefik
+docker run -dit --name test_acme_proxy --net test_net \
+     --network-alias acme-https.example.org \
+     -v "$PWD/traefik-proxy.conf:/etc/nginx/nginx.conf:ro" \
+     -v "$PWD/traefikdata/proxy.crt:/etc/nginx/certs/proxy.crt:ro" \
+     -v "$PWD/traefikdata/proxy.key:/etc/nginx/certs/proxy.key:ro" \
+     docker.io/nginx:alpine
+
+docker run -dit --pull always --name test_traefik --net test_net \
+     -v "$PWD/traefik.yaml:/file.yaml:ro" \
+     -v "$PWD/traefikdata:/acme" \
+     -v "$PWD/ca.pem:/test-ca.pem:ro" \
+     -p8082:80 -p8083:8080 \
+     --network-alias host20.example.org \
+     -e SSL_CERT_FILE=/test-ca.pem \
+     docker.io/traefik:latest \
+     --log.level=DEBUG --providers.file.filename=/file.yaml --api.insecure=true --api.dashboard=true \
+     --entrypoints.web.address=:80 --entrypoints.web-secure.address=:443 \
+     --certificatesresolvers.myresolver.acme.email=traefik@example.org \
+     --certificatesresolvers.myresolver.acme.storage=/acme/acme.json \
+     --certificatesresolvers.myresolver.acme.httpChallenge.entryPoint=web \
+     --certificatesresolvers.myresolver.acme.caServer=https://acme-https.example.org/acme/directory
+
+for _ in $(seq 1 60); do
+     if grep -Eq '"main"[[:space:]]*:[[:space:]]*"host20\.example\.org"' traefikdata/acme.json; then
+          break
+     fi
+     sleep 1
+done
+grep -Eq '"main"[[:space:]]*:[[:space:]]*"host20\.example\.org"' traefikdata/acme.json || {
+     docker logs test_traefik
+     echo "Timed out waiting for Traefik certificate" >&2
+     exit 1
+}
+
+docker rm -f test_traefik test_acme_proxy >/dev/null
+stop_server
+start_server
 
 # Caddy
 
