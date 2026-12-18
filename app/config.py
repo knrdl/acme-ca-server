@@ -200,7 +200,11 @@ class AcmeSettings(BaseSettings):
     def check_prevalidated_ip_subnets(self) -> 'AcmeSettings':
         for account, subnets in self.prevalidated_ip_subnets.items():
             for subnet in subnets:
-                if not any(subnet.version == target.version and subnet.subnet_of(target) for target in self.target_ip_subnets):
+                if isinstance(subnet, IPv4Network):
+                    is_allowed = any(isinstance(target, IPv4Network) and subnet.subnet_of(target) for target in self.target_ip_subnets)
+                else:
+                    is_allowed = any(isinstance(target, IPv6Network) and subnet.subnet_of(target) for target in self.target_ip_subnets)
+                if not is_allowed:
                     raise ValueError(f'IP subnet "{subnet}" of account "{account}" in acme_prevalidated_ip_subnets is not within acme_target_ip_subnets')
         return self
 
