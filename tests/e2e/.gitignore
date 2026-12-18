@@ -2,7 +2,7 @@ certbot/
 traefikdata/
 caddydata/
 uacmedata/
-uacmeprevalidated/
+uacme_prevalidated/
 acmeshdata/
 
 ca.key

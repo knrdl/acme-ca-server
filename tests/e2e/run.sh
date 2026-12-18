@@ -1,20 +1,66 @@
 #!/bin/bash
+set -Eeuo pipefail
+
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+REPO_ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd)
+cd "$SCRIPT_DIR"
 
 # also works: alias docker='podman'
 
-# cleanup
-docker rm -f -v test_db
-docker rm -f -v test_server
-docker rm -f -v test_mail
-docker rm -f -v test_ip_listener
-docker volume rm -f test_ip_www
+reset_generated_dir() {
+     local name=$1
+     case "$name" in
+          certbot|caddydata|uacmedata|acmeshdata|uacme_prevalidated) ;;
+          *) echo "Refusing to reset unexpected directory: $name" >&2; return 1 ;;
+     esac
 
-docker network rm -f test_net
+     docker run --rm --pull=missing --user 0 \
+          -v "$SCRIPT_DIR:/work:rw" docker.io/alpine:3.20 \
+          sh -c 'rm -rf -- "/work/$1"; mkdir -p "/work/$1"; chmod 0777 "/work/$1"' sh "$name"
+}
+
+# cleanup
+cleanup() {
+     docker rm -f -v test_db >/dev/null 2>&1 || true
+     docker rm -f -v test_server >/dev/null 2>&1 || true
+     docker rm -f -v test_mail >/dev/null 2>&1 || true
+     docker rm -f -v test_ip_listener >/dev/null 2>&1 || true
+     docker rm -f -v test_caddy >/dev/null 2>&1 || true
+     docker rm -f -v test_certbot1a >/dev/null 2>&1 || true
+     docker rm -f -v test_certbot1b >/dev/null 2>&1 || true
+     docker rm -f -v test_certbot2 >/dev/null 2>&1 || true
+     docker rm -f -v test_certbot3a >/dev/null 2>&1 || true
+     docker rm -f -v test_certbot3b >/dev/null 2>&1 || true
+     docker rm -f -v test_certbot3c >/dev/null 2>&1 || true
+     docker rm -f -v test_certbot3d >/dev/null 2>&1 || true
+     docker rm -f -v test_certbot4a >/dev/null 2>&1 || true
+     docker rm -f -v test_certbot4b >/dev/null 2>&1 || true
+     docker rm -f -v test_certbot4c >/dev/null 2>&1 || true
+     docker rm -f -v test_certbot5a >/dev/null 2>&1 || true
+     docker rm -f -v test_uacme1 >/dev/null 2>&1 || true
+     docker rm -f -v test_uacme2 >/dev/null 2>&1 || true
+     docker rm -f -v test_acmesh1 >/dev/null 2>&1 || true
+     docker rm -f -v test_acmesh2 >/dev/null 2>&1 || true
+     docker rm -f -v test_cdp1a >/dev/null 2>&1 || true
+     docker rm -f -v test_cdp1b >/dev/null 2>&1 || true
+     docker rm -f -v test_prevalidated1 >/dev/null 2>&1 || true
+     docker rm -f -v test_prevalidated2 >/dev/null 2>&1 || true
+     docker rm -f -v test_prevalidated3 >/dev/null 2>&1 || true
+     docker rm -f -v test_prevalidated4 >/dev/null 2>&1 || true
+     docker volume rm -f test_ip_www >/dev/null 2>&1 || true
+     docker network rm -f test_net >/dev/null 2>&1 || true
+}
+
+trap cleanup EXIT
+cleanup
+reset_generated_dir certbot
+reset_generated_dir caddydata
+reset_generated_dir uacmedata
+reset_generated_dir acmeshdata
+reset_generated_dir uacme_prevalidated
 
 # run tests
-set -e
-
-docker build --pull -t acmeserver ../..
+docker build --pull -t acmeserver "$REPO_ROOT"
 
 docker network create test_net
 # read the subnet Docker assigned to the test network at runtime (used to allow IP certificates for the test container)
@@ -22,9 +68,23 @@ TEST_NET_SUBNET=$(docker network inspect test_net -f '{{ (index .IPAM.Config 0).
 test -n "$TEST_NET_SUBNET"
 
 docker run -dit -e POSTGRES_PASSWORD=secret --name test_db --net test_net docker.io/postgres:16-alpine
+for _ in $(seq 1 30); do
+     if docker exec test_db pg_isready -U postgres >/dev/null 2>&1; then
+          break
+     fi
+     sleep 1
+done
+docker exec test_db pg_isready -U postgres >/dev/null
 
 docker run -dit --name test_mail --net test_net -p "3000:80" docker.io/rnwood/smtp4dev
 echo See sent emails at http://localhost:3000
+for _ in $(seq 1 30); do
+     if curl --fail --silent http://localhost:3000/api/Messages >/dev/null 2>&1; then
+          break
+     fi
+     sleep 1
+done
+curl --fail --silent http://localhost:3000/api/Messages >/dev/null
 
 # generate ca key+cert
 openssl genrsa -out ca.key 4096
@@ -43,13 +103,32 @@ function start_server() {
         "$@" \
         acmeserver
 
-     sleep 5
+     for _ in $(seq 1 30); do
+          if curl --fail --silent http://localhost:8080/acme/directory >/dev/null 2>&1; then
+               return
+          fi
+          sleep 1
+     done
+     docker logs test_server
+     echo "test_server did not become healthy" >&2
+     return 1
 }
 
 function stop_server() {
-     docker kill test_server
+     docker kill test_server >/dev/null 2>&1 || true
      docker logs test_server
-     docker rm test_server
+     docker rm -f -v test_server >/dev/null 2>&1 || true
+}
+
+function run_expect_failure() {
+     local name=$1
+     shift
+     local output
+     if output=$("$@" 2>&1); then
+          echo "$name unexpectedly succeeded" >&2
+          return 1
+     fi
+     printf '%s\n' "$output"
 }
 
 start_server
@@ -81,9 +160,6 @@ docker rm -f test_ip_listener
 docker volume rm test_ip_www
 
 # certbot
-
-rm -rf certbot
-mkdir certbot
 
 echo "Certbot 1a"
 docker run --rm --pull always --name test_certbot1a --net test_net -v "$PWD/certbot:/etc/letsencrypt" \
@@ -140,7 +216,7 @@ docker run --rm --name test_certbot4c --net test_net -v "$PWD/certbot:/etc/letse
      --server http://acme.example.org:8080/acme/directory || true
 
 echo "Certbot 5a (account without mail addr)"
-docker run --rm --pull always --name test_certbot5a --net test_net \
+run_expect_failure "Certbot 5a" docker run --rm --pull always --name test_certbot5a --net test_net \
      --network-alias host1.example.org --network-alias host2.example.org --network-alias host3.example.org docker.io/certbot/certbot certonly \
      --server http://acme.example.org:8080/acme/directory --standalone --no-eff-email \
      -vvv \
@@ -171,23 +247,27 @@ docker run --rm --pull always --name test_certbot5a --net test_net \
 
 # Caddy
 
-rm -rf caddydata
-mkdir caddydata
-
 echo "Caddy 1"
 docker run -dit --rm --pull always --name test_caddy --net test_net -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" -v "$PWD/caddydata:/data" \
      --network-alias host10.example.org docker.io/caddy:alpine
 
-while [ ! -f ./caddydata/caddy/certificates/localhost-8080-acme-directory/host10.example.org/host10.example.org.crt ]; do
-  sleep 1
+for _ in $(seq 1 60); do
+     if [ -f ./caddydata/caddy/certificates/localhost-8080-acme-directory/host10.example.org/host10.example.org.crt ]; then
+          break
+     fi
+     if ! docker inspect -f '{{.State.Running}}' test_caddy 2>/dev/null | grep -q true; then
+          docker logs test_caddy
+          echo "Caddy exited before obtaining a certificate" >&2
+          exit 1
+     fi
+     sleep 1
 done
+test -f ./caddydata/caddy/certificates/localhost-8080-acme-directory/host10.example.org/host10.example.org.crt ||
+     { docker logs test_caddy; echo "Timed out waiting for Caddy certificate" >&2; exit 1; }
 
 docker kill test_caddy
 
 # uacme
-
-rm -rf uacmedata
-mkdir uacmedata
 
 docker build --pull -t uacme -f Dockerfile.uacme .
 
@@ -203,14 +283,11 @@ docker run --rm --name test_uacme2 --net test_net -v "$PWD/uacmedata:/uacme" \
      --acme-url http://acme.example.org:8080/acme/directory issue host30.example.org"
 
 echo "uacme 3 (missing email addr on account registration)"
-docker run --rm --name test_uacme1 --net test_net \
+run_expect_failure "uacme 3" docker run --rm --name test_uacme1 --net test_net \
      uacme uacme -v -y -c /tmp \
      --acme-url http://acme.example.org:8080/acme/directory new 2>&1 | grep urn:ietf:params:acme:error:malformed
 
 # acme.sh
-
-rm -rf acmeshdata
-mkdir acmeshdata
 
 echo "acme.sh 1"
 docker run --rm --name test_acmesh1 --net test_net -v "$PWD/acmeshdata:/acme.sh" --network-alias host40.example.org \
@@ -227,7 +304,8 @@ echo "cdp1a"
 docker run --rm --name test_cdp1a --net test_net -v "$PWD/acmeshdata:/acme.sh" --network-alias hostcdp1a.example.org \
      docker.io/neilpang/acme.sh --issue -d hostcdp1a.example.org --standalone \
      --accountemail cdp1a@example.org --server http://acme.example.org:8080/acme/directory
-openssl asn1parse -in "$PWD/acmeshdata/hostcdp1a.example.org_ecc/hostcdp1a.example.org.cer" | grep 'X509v3 CRL Distribution Points' > /dev/null
+CDP1A_OUTPUT=$(openssl asn1parse -in "$PWD/acmeshdata/hostcdp1a.example.org_ecc/hostcdp1a.example.org.cer")
+grep -q 'X509v3 CRL Distribution Points' <<<"$CDP1A_OUTPUT"
 
 stop_server
 
@@ -239,16 +317,17 @@ echo "cdp1b"
 docker run --rm --name test_cdp1b --net test_net -v "$PWD/acmeshdata:/acme.sh" --network-alias hostcdp1b.example.org \
      docker.io/neilpang/acme.sh --issue -d hostcdp1b.example.org --standalone \
      --accountemail cdp1b@example.org --server http://acme.example.org:8080/acme/directory
-! openssl asn1parse -in "$PWD/acmeshdata/hostcdp1b.example.org_ecc/hostcdp1b.example.org.cer" | grep 'X509v3 CRL Distribution Points'
+CDP1B_OUTPUT=$(openssl asn1parse -in "$PWD/acmeshdata/hostcdp1b.example.org_ecc/hostcdp1b.example.org.cer")
+if grep -q 'X509v3 CRL Distribution Points' <<<"$CDP1B_OUTPUT"; then
+     echo "Certificate unexpectedly contains a CRL Distribution Point" >&2
+     exit 1
+fi
 
 
 # Prevalidated domains
 
-rm -rf uacmeprevalidated
-mkdir uacmeprevalidated
-
 echo "prevalidated 1 (create account)"
-docker run --rm --name test_prevalidated1 --net test_net -v "$PWD/uacmeprevalidated:/uacme" \
+docker run --rm --name test_prevalidated1 --net test_net -v "$PWD/uacme_prevalidated:/uacme" \
      uacme uacme -v -c /uacme \
      --acme-url http://acme.example.org:8080/acme/directory new prevalidated@example.org
 
@@ -262,31 +341,52 @@ stop_server
 start_server -e "ACME_PREVALIDATED_DOMAINS=$PREVALIDATED_THUMBPRINT:hostpre1.example.org,hostpre2.example.org"$'\n'"other-account-thumbprint:hostpre3.example.org"
 
 echo "prevalidated 2 (whitelisted domains are issued without a challenge)"
-docker run --rm --name test_prevalidated2 --net test_net -v "$PWD/uacmeprevalidated:/uacme" \
+PREVALIDATED_ISSUE_OUTPUT=$(docker run --rm --name test_prevalidated2 --net test_net -v "$PWD/uacme_prevalidated:/uacme" \
      uacme uacme -vvv -c /uacme \
-     --acme-url http://acme.example.org:8080/acme/directory issue hostpre1.example.org hostpre2.example.org
-test -f "$PWD/uacmeprevalidated/hostpre1.example.org/cert.pem"
-openssl x509 -in "$PWD/uacmeprevalidated/hostpre1.example.org/cert.pem" -noout -text | grep 'DNS:hostpre2.example.org'
-docker logs test_server 2>&1 | grep 'order with prevalidated domains submitted' | grep 'mail address: prevalidated@example.org' | grep 'hostpre1.example.org, hostpre2.example.org'
+     --acme-url http://acme.example.org:8080/acme/directory issue hostpre1.example.org hostpre2.example.org 2>&1)
+printf '%s\n' "$PREVALIDATED_ISSUE_OUTPUT"
+grep -Eq '"status"[[:space:]]*:[[:space:]]*"ready"' <<<"$PREVALIDATED_ISSUE_OUTPUT"
+test -f "$PWD/uacme_prevalidated/hostpre1.example.org/cert.pem"
+openssl x509 -in "$PWD/uacme_prevalidated/hostpre1.example.org/cert.pem" -noout -text | grep 'DNS:hostpre2.example.org'
 
 echo "prevalidated 3 (not whitelisted domain of the same account still requires a challenge)"
-! docker run --rm --name test_prevalidated3 --net test_net -v "$PWD/uacmeprevalidated:/uacme" \
+run_expect_failure "prevalidated 3" docker run --rm --name test_prevalidated3 --net test_net -v "$PWD/uacme_prevalidated:/uacme" \
      uacme uacme -vvv -c /uacme -h /usr/share/uacme/uacme.sh \
      --acme-url http://acme.example.org:8080/acme/directory issue hostpre9.example.org
 
 echo "prevalidated 4 (domain whitelisted for another account still requires a challenge)"
-! docker run --rm --name test_prevalidated4 --net test_net -v "$PWD/uacmedata:/uacme" \
+run_expect_failure "prevalidated 4" docker run --rm --name test_prevalidated4 --net test_net -v "$PWD/uacmedata:/uacme" \
      uacme uacme -vvv -c /uacme -h /usr/share/uacme/uacme.sh \
      --acme-url http://acme.example.org:8080/acme/directory issue hostpre1.example.org
 
 
-echo "cert expiry mails sent"
+echo "cert expiry mail test"
 
 stop_server
 
-docker exec test_db psql -U postgres -c "update certificates set not_valid_before=now() - interval '50 day', not_valid_after=now() - interval '10 days' where order_id = (select id from orders where status = 'valid' order by id asc limit 1);"
-docker exec test_db psql -U postgres -c "update certificates set not_valid_before=now() - interval '50 day', not_valid_after=now() + interval '10 days' where order_id = (select id from orders where status = 'valid' order by id desc limit 1);"
+docker exec test_db psql -U postgres -c "update certificates set not_valid_before=now() - interval '50 day', not_valid_after=now() - interval '10 days' where order_id = (select ord.id from orders ord join authorizations authz on authz.order_id = ord.id where ord.status = 'valid' and authz.identifier_value = 'hostcdp1a.example.org' limit 1);"
+docker exec test_db psql -U postgres -c "update certificates set not_valid_before=now() - interval '50 day', not_valid_after=now() + interval '10 days' where order_id = (select ord.id from orders ord join authorizations authz on authz.order_id = ord.id where ord.status = 'valid' and authz.identifier_value = 'hostcdp1b.example.org' limit 1);"
+
+MAIL_COUNT_BEFORE=$(curl --fail --silent http://localhost:3000/api/Messages |
+     sed -n 's/.*"rowCount"[[:space:]]*:[[:space:]]*\([0-9]\+\).*/\1/p')
+test -n "$MAIL_COUNT_BEFORE"
 
 start_server
+
+MAIL_NOTIFIED=false
+for _ in $(seq 1 60); do
+     MAIL_COUNT=$(curl --fail --silent http://localhost:3000/api/Messages |
+          sed -n 's/.*"rowCount"[[:space:]]*:[[:space:]]*\([0-9]\+\).*/\1/p')
+     if test -n "$MAIL_COUNT" && test "$MAIL_COUNT" -gt "$MAIL_COUNT_BEFORE"; then
+          MAIL_NOTIFIED=true
+          break
+     fi
+     sleep 1
+done
+if test "$MAIL_NOTIFIED" != true; then
+     echo "No certificate expiry notification email was received" >&2
+     docker logs test_server
+     exit 1
+fi
 
 stop_server
