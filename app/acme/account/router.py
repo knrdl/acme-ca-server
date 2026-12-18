@@ -130,6 +130,26 @@ async def view_or_update_account(
                 """,
                 acc_id,
             )
+            await sql.exec(
+                """
+                update authorizations set status='invalid'
+                where order_id in (select id from orders where account_id = $1)
+                    and status = 'pending'
+                """,
+                acc_id,
+            )
+            await sql.exec(
+                """
+                update challenges set status='invalid', error=row('unauthorized','account deactivated')
+                where authz_id in (
+                    select authz.id
+                    from authorizations authz
+                    join orders ord on ord.id = authz.order_id
+                    where ord.account_id = $1
+                ) and status in ('pending', 'processing')
+                """,
+                acc_id,
+            )
 
     async with db.transaction(readonly=True) as sql:
         account_status, mail_addr = await sql.record("""select status, mail from accounts where id = $1""", acc_id)

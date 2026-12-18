@@ -137,6 +137,36 @@ def test_should_update_account(signed_request, directory):
     assert response.json()['contact'] == ['mailto:test@example.com']
 
 
+def test_account_deactivation_invalidates_related_resources(signed_request, directory, db):
+    response = signed_request(directory['newAccount'], signed_request.nonce, {'contact': [_mail_address]})
+    assert response.status_code == 201
+    account_url = response.headers['Location']
+    account_id = account_url.rsplit('/', 1)[-1]
+
+    response = signed_request(
+        directory['newOrder'],
+        response.headers['Replay-Nonce'],
+        {'identifiers': [{'type': 'dns', 'value': 'deactivation.example.org'}]},
+        account_url,
+    )
+    assert response.status_code == 201, response.json()
+
+    response = signed_request(account_url, response.headers['Replay-Nonce'], {'status': 'deactivated'}, account_url)
+    assert response.status_code == 200, response.json()
+
+    row = db.fetch_row(
+        """
+        select ord.status, authz.status, chal.status
+        from orders ord
+        join authorizations authz on authz.order_id = ord.id
+        join challenges chal on chal.authz_id = authz.id
+        where ord.account_id = $1
+        """,
+        account_id,
+    )
+    assert tuple(row) == ('invalid', 'invalid', 'invalid')
+
+
 def test_should_handle_account_mismatch(signed_request, directory):
     response = signed_request(directory['newAccount'], signed_request.nonce, {'contact': [_mail_address]})
     assert response.status_code == 201
