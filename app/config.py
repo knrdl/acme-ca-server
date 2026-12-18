@@ -9,7 +9,7 @@ from typing import Annotated, Any, Literal
 from __about__ import __project_url__, __version__
 from identifiers import parse_ip
 from logger import logger
-from pydantic import AnyHttpUrl, EmailStr, PostgresDsn, SecretStr, ValidationError, field_validator, model_validator
+from pydantic import AnyHttpUrl, EmailStr, PostgresDsn, SecretStr, StringConstraints, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 USER_AGENT = f'acme-ca-server/{__version__}' + (f' (+{__project_url__})' if __project_url__ else '')
@@ -86,7 +86,7 @@ class MailSettings(BaseSettings):
 
 class AcmeSettings(BaseSettings):
     terms_of_service_url: AnyHttpUrl | None = None
-    validation_redirects: Literal['disallow', 'http-to-https', 'open'] = 'disallow'
+    validation_redirect_hosts: Annotated[frozenset[str], NoDecode] = frozenset()
     mail_target_regex: Pattern = re.compile(r'[^@]+@[^@]+\.[^@]+')
     mail_required: bool = True
     # gates dns identifiers only (ip identifiers are gated by target_ip_subnets)
@@ -96,7 +96,10 @@ class AcmeSettings(BaseSettings):
     target_ip_subnets: Annotated[frozenset[IPv4Network | IPv6Network], NoDecode] = frozenset()
 
     # one line per account: <account jwk thumbprint>:<domain a>,<domain b>
-    prevalidated_domains: Annotated[dict[str, frozenset[str]], NoDecode] = {}
+    prevalidated_domains: Annotated[
+        dict[str, frozenset[Annotated[str, StringConstraints(to_lower=True)]]],
+        NoDecode,
+    ] = {}
 
     # one line per account: <account jwk thumbprint>:<subnet a>,<subnet b>
     prevalidated_ip_subnets: Annotated[dict[str, frozenset[IPv4Network | IPv6Network]], NoDecode] = {}
@@ -141,6 +144,12 @@ class AcmeSettings(BaseSettings):
             except ValueError:
                 raise ValueError(f'Invalid entry "{entry}" in acme_target_ip_subnets, expected comma separated subnets, e.g. 192.168.1.0/24, fd00:db8::/64') from None
         return subnets
+    @field_validator('validation_redirect_hosts', mode='before')
+    @classmethod
+    def parse_validation_redirect_hosts(cls, value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        return frozenset(host.strip().lower() for host in value.split(',') if host.strip())
 
     @field_validator('prevalidated_domains', mode='before')
     @classmethod
@@ -153,7 +162,7 @@ class AcmeSettings(BaseSettings):
                 continue
             account, sep, domains = entry.partition(':')
             account = account.strip()
-            domain_set = {domain.strip().lower() for domain in domains.split(',') if domain.strip()}
+            domain_set = {domain.strip() for domain in domains.split(',') if domain.strip()}
             if not sep or not account or not domain_set:
                 raise ValueError(f'Invalid entry "{entry.strip()}" in acme_prevalidated_domains, expected format: one line per account, <account>:<domain a>,<domain b>')
             result.setdefault(account, set()).update(domain_set)
@@ -188,25 +197,32 @@ class AcmeSettings(BaseSettings):
 
     @model_validator(mode='after')
     def check_prevalidated_domains(self) -> 'AcmeSettings':
-        if self.validation_redirects == 'open':
-            logger.warning(
-                'ACME_VALIDATION_REDIRECTS=open: following challenge redirects allows '
-                'server-side request forgery (SSRF) attacks and access to internal '
-                'services. Restrict outbound network access!'
-            )
+        normalized_domains: dict[str, frozenset[str]] = {}
+        if not self.prevalidated_domains:
+            return self
+
+        from acme.order.service import validate_dns_name  # pylint: disable=import-outside-toplevel
+
         for account, domains in self.prevalidated_domains.items():
+            valid_domains: set[str] = set()
             for domain in domains:
                 try:
-                    parse_ip(domain)
-                except ValidationError:
-                    # a domain must match the domain regex
-                    if not self.target_domain_regex_pattern.fullmatch(domain):
-                        raise ValueError(f'Domain "{domain}" of account "{account}" in acme_prevalidated_domains does not match acme_target_domain_regex') from None
-                else:
-                    # only domains belong in prevalidated_domains, IP addresses go into prevalidated_ip_subnets
-                    raise ValueError(
-                        f'IP address "{domain}" of account "{account}" is not allowed in acme_prevalidated_domains; specify IP addresses in acme_prevalidated_ip_subnets instead'
-                    ) from None
+                    hostname = domain.encode('idna').decode('ascii')
+                except UnicodeError as exc:
+                    raise ValueError(f'Domain "{domain}" of account "{account}" is not a valid DNS hostname: {exc}') from exc
+                matches_target_domain_regex = self.target_domain_regex_pattern.fullmatch(hostname) is not None
+                try:
+                    validate_dns_name(hostname)
+                except ValueError as exc:
+                    message = f'Domain "{domain}" of account "{account}" is not a valid DNS hostname: {exc}'
+                    if not matches_target_domain_regex:
+                        message += ' and does not match acme_target_domain_regex'
+                    raise ValueError(message) from exc
+                if not matches_target_domain_regex:
+                    raise ValueError(f'Domain "{domain}" of account "{account}" in acme_prevalidated_domains does not match acme_target_domain_regex')
+                valid_domains.add(hostname)
+            normalized_domains[account] = frozenset(valid_domains)
+        self.prevalidated_domains = normalized_domains
         return self
 
 

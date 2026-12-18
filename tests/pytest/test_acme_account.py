@@ -1,5 +1,4 @@
-import pydantic
-import pytest
+import jwcrypto.jwk
 
 _mail_address = 'mailto:dummy@example.com'
 
@@ -34,6 +33,13 @@ def test_should_return_created_new_account_if_not_exist(signed_request, director
     assert response.json()['status'] == 'valid'
     assert response.json()['contact'] == [_mail_address]
     assert response.json()['orders'] == response.headers['Location'] + '/orders'
+
+
+def test_should_create_account_with_p384_key(signed_request, directory):
+    key = jwcrypto.jwk.JWK.generate(kty='EC', crv='P-384')
+    response = signed_request(directory['newAccount'], signed_request.nonce, {}, key=key, alg='ES384')
+
+    assert response.status_code == 201, response.json()
 
 
 def test_should_create_account_with_empty_contact(signed_request, directory):
@@ -88,9 +94,10 @@ def test_should_update_account_contact(signed_request, directory):
 
 
 def test_should_not_create_account_with_invalid_contact(signed_request, directory):
-    with pytest.raises(pydantic.ValidationError) as excinfo:
-        signed_request(directory['newAccount'], signed_request.nonce, {'contact': ['tel:1234']})
-    assert 'NewAccountPayload' in str(excinfo.value)
+    response = signed_request(directory['newAccount'], signed_request.nonce, {'contact': ['tel:1234']})
+    assert response.status_code == 422
+    assert response.headers['Content-Type'] == 'application/problem+json'
+    assert response.json()['type'] == 'urn:ietf:params:acme:error:malformed'
 
 
 def test_should_not_update_account_with_invalid_contact(signed_request, directory):
@@ -99,9 +106,10 @@ def test_should_not_update_account_with_invalid_contact(signed_request, director
     assert response.json()['contact'] == []
     account_url = response.headers['Location']
 
-    with pytest.raises(pydantic.ValidationError) as excinfo:
-        response = signed_request(account_url, signed_request.nonce, {'contact': ['tel:1234']}, account_url)
-    assert 'UpdateAccountPayload' in str(excinfo.value)
+    response = signed_request(account_url, signed_request.nonce, {'contact': ['tel:1234']}, account_url)
+    assert response.status_code == 422
+    assert response.headers['Content-Type'] == 'application/problem+json'
+    assert response.json()['type'] == 'urn:ietf:params:acme:error:malformed'
 
 
 def test_should_return_existing_account(signed_request, directory):

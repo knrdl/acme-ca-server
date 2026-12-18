@@ -61,15 +61,24 @@ def signed_request(testclient: TestClient, account_jwk: jwcrypto.jwk.JWK, direct
         def nonce(self):
             return testclient.head(directory['newNonce']).headers['Replay-Nonce']
 
-        def __call__(self, url: str, nonce: str, payload: dict | str, account_url: str | None = None):
+        def __call__(
+            self,
+            url: str,
+            nonce: str,
+            payload: dict | str,
+            account_url: str | None = None,
+            key: jwcrypto.jwk.JWK | None = None,
+            alg: str = 'ES256',
+        ):
+            signing_key = key if key is not None else account_jwk
             jws = jwcrypto.jws.JWS('' if payload == '' else json.dumps(payload))
-            protected = {'alg': 'ES256', 'nonce': nonce, 'url': url}
+            protected = {'alg': alg, 'nonce': nonce, 'url': url}
             if account_url is None:
-                protected['jwk'] = account_jwk.export_public(as_dict=True)
+                protected['jwk'] = signing_key.export_public(as_dict=True)
             else:
                 protected['kid'] = account_url
 
-            jws.add_signature(account_jwk, protected=protected)
+            jws.add_signature(signing_key, protected=protected)
 
             return testclient.post(url, content=jws.serialize(), headers={'Content-Type': 'application/jose+json'})
 

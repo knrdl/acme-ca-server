@@ -15,21 +15,20 @@ def test_should_parse_prevalidated_domains(testclient):
     }
 
 
-def test_acme_redirects_are_disabled_by_default(monkeypatch):
+def test_acme_redirect_hosts_are_disabled_by_default(monkeypatch):
     from config import AcmeSettings
 
-    monkeypatch.delenv('ACME_VALIDATION_REDIRECTS', raising=False)
+    monkeypatch.delenv('ACME_VALIDATION_REDIRECT_HOSTS', raising=False)
 
-    assert AcmeSettings().validation_redirects == 'disallow'
+    assert AcmeSettings().validation_redirect_hosts == frozenset()
 
 
-def test_acme_open_redirects_env_var_warns_about_ssrf(monkeypatch, caplog):
+def test_acme_redirect_hosts_env_var(monkeypatch):
     from config import AcmeSettings
 
-    monkeypatch.setenv('ACME_VALIDATION_REDIRECTS', 'open')
+    monkeypatch.setenv('ACME_VALIDATION_REDIRECT_HOSTS', 'certmgr.example.org, certmgr2.example.org')
 
-    assert AcmeSettings().validation_redirects == 'open'
-    assert 'SSRF' in caplog.text
+    assert AcmeSettings().validation_redirect_hosts == frozenset({'certmgr.example.org', 'certmgr2.example.org'})
 
 
 @pytest.mark.parametrize('value', ['acc1', 'acc1:', ':host1.example.org', 'acc1:host1.example.org\nbroken'])
@@ -38,6 +37,13 @@ def test_should_reject_malformed_prevalidated_domains(testclient, value):
 
     with pytest.raises(ValidationError, match='Invalid entry'):
         AcmeSettings(prevalidated_domains=value)
+
+
+def test_should_reject_multiple_accounts_on_one_prevalidated_domain_line(testclient):
+    from config import AcmeSettings
+
+    with pytest.raises(ValidationError, match='not a valid DNS hostname'):
+        AcmeSettings(prevalidated_domains='acc1:host1.example.org,acc2:host2.example.org')
 
 
 @pytest.mark.parametrize('field', ['mail_target_regex', 'target_domain_regex'])
@@ -155,6 +161,53 @@ def test_should_reject_malformed_prevalidated_ip_subnets(testclient, value):
 
     with pytest.raises(ValidationError, match='Invalid entry'):
         AcmeSettings(prevalidated_ip_subnets=value)
+@pytest.mark.parametrize(
+    'domain',
+    [
+        'bad label.example.org',
+        '-host.example.org',
+        'host-.example.org',
+        'host..example.org',
+        'host.example.org.',
+        'a' * 64 + '.example.org',
+        'host.example.org' + 'a' * 240,
+        'host_name.example.org',
+    ],
+)
+def test_should_reject_invalid_prevalidated_dns_names(domain):
+    from config import AcmeSettings
+
+    with pytest.raises(ValidationError, match='DNS'):
+        AcmeSettings(prevalidated_domains=f'acc1:{domain}')
+
+
+def test_should_accept_valid_prevalidated_dns_name():
+    from config import AcmeSettings
+
+    settings = AcmeSettings(prevalidated_domains='acc1:host-1.example.org\nacc2:xn--mnchen-3ya.example.org\nacc3:münchen.example.org')
+
+    assert settings.prevalidated_domains == {
+        'acc1': frozenset({'host-1.example.org'}),
+        'acc2': frozenset({'xn--mnchen-3ya.example.org'}),
+        'acc3': frozenset({'xn--mnchen-3ya.example.org'}),
+    }
+
+
+def test_should_normalize_directly_provided_prevalidated_domains():
+    from config import AcmeSettings
+
+    settings = AcmeSettings(prevalidated_domains={'acc1': frozenset({'HOST-1.example.org', 'München.example.org'})})
+
+    assert settings.prevalidated_domains == {'acc1': frozenset({'host-1.example.org', 'xn--mnchen-3ya.example.org'})}
+
+
+@pytest.mark.parametrize('domain', ['a' * 63 + '.example.org', '.'.join(['a' * 63] * 3 + ['a' * 61])])
+def test_should_accept_dns_name_length_limits(domain):
+    from config import AcmeSettings
+
+    settings = AcmeSettings(prevalidated_domains=f'acc1:{domain}')
+
+    assert settings.prevalidated_domains == {'acc1': frozenset({domain})}
 
 
 def test_should_accept_prevalidated_domains_matching_custom_target_domain_regex(testclient):

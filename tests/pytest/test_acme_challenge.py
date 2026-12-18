@@ -17,21 +17,37 @@ from .conftest import TestClient
 def test_http_to_https_redirect_policy(testclient: TestClient, monkeypatch, location: str, expected: bool):
     from acme.challenge import service
 
-    monkeypatch.setattr(service.settings.acme, 'validation_redirects', 'http-to-https')
+    monkeypatch.setattr(service.settings.acme, 'validation_redirect_hosts', frozenset())
     request = service.httpx2.Request('GET', 'http://example.org/.well-known/acme-challenge/token')
     response = service.httpx2.Response(302, headers={'location': location}, request=request)
 
     assert service.redirect_is_allowed(domain='example.org', response=response) is expected
 
 
-def test_open_redirect_policy_allows_redirect_to_other_host(testclient: TestClient, monkeypatch):
+def test_redirect_allowlist_allows_redirect_to_configured_host(testclient: TestClient, monkeypatch):
     from acme.challenge import service
 
-    monkeypatch.setattr(service.settings.acme, 'validation_redirects', 'open')
+    monkeypatch.setattr(service.settings.acme, 'validation_redirect_hosts', frozenset({'internal.example'}))
     request = service.httpx2.Request('GET', 'http://example.org/.well-known/acme-challenge/token')
     response = service.httpx2.Response(302, headers={'location': 'http://internal.example:8080/path'}, request=request)
 
     assert service.redirect_is_allowed(domain='example.org', response=response)
+
+
+def test_rejected_redirect_warning(testclient: TestClient, monkeypatch, caplog):
+    from acme.challenge import service
+
+    monkeypatch.setattr(service.settings.acme, 'validation_redirect_hosts', frozenset())
+    request = service.httpx2.Request('GET', 'http://example.org/.well-known/acme-challenge/token')
+    response = service.httpx2.Response(302, headers={'location': 'http://other.example.org/path'}, request=request)
+
+    with pytest.raises(service.UnallowedRedirect):
+        service.check_redirect(domain='example.org', response=response)
+
+    assert 'ACME HTTP-01 validation redirect blocked' in caplog.text
+    assert 'challenged_domain=example.org' in caplog.text
+    assert 'redirect_target=http://other.example.org/path' in caplog.text
+    assert 'reason: host not in ACME_VALIDATION_REDIRECT_HOSTS' in caplog.text
 
 
 def test_challenge_validation_deadline(testclient: TestClient, monkeypatch, account_jwk):
@@ -68,6 +84,46 @@ def test_challenge_validation_deadline(testclient: TestClient, monkeypatch, acco
 
     assert exc_info.value.exc_type == 'connection'
     assert exc_info.value.detail == 'challenge validation deadline exceeded'
+
+
+def test_challenge_validation_requests_lowercase_ascii_hostname(monkeypatch, account_jwk):
+    from acme.challenge import service
+
+    token = 'abc_DEF-123'
+    requested_urls = []
+
+    class Response:
+        status_code = 200
+        is_redirect = False
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            pass
+
+        async def aiter_bytes(self, *, chunk_size):
+            yield f'{token}.{account_jwk.thumbprint()}'.encode()
+
+    class Client:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            pass
+
+        def stream(self, method, url):
+            requested_urls.append((method, str(url)))
+            return Response()
+
+    monkeypatch.setattr(service.httpx2, 'AsyncClient', Client)
+
+    asyncio.run(service._check_challenge_is_fulfilled(domain='xn--mnchen-3ya.example', token=token, jwk=account_jwk))
+
+    assert requested_urls == [('GET', f'http://xn--mnchen-3ya.example:80/.well-known/acme-challenge/{token}')]
 
 
 def test_challenge_validation_rejects_oversized_response(testclient: TestClient, monkeypatch, account_jwk):

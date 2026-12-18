@@ -107,6 +107,16 @@ def generate_cert_sync(  # pylint: disable=too-many-locals
     # RFC 5280 §4.2.1.6: when the subject is an empty sequence (IP-only certificates) the
     # subjectAltName extension must be marked critical; with a non-empty subject it should be non-critical
     san_critical = subject_type == 'ip'
+    
+    # AKI is mandatory for certs which are not self-signed (and enforced by e.g. Python>=3.13 with VERIFY_X509_STRICT):
+    # https://datatracker.ietf.org/doc/html/rfc5280#section-4.2.1.1
+    try:
+        ca_ski = ca_cert.extensions.get_extension_for_class(x509.SubjectKeyIdentifier).value
+        aki = x509.AuthorityKeyIdentifier.from_issuer_subject_key_identifier(ca_ski)
+    except x509.ExtensionNotFound:
+        # imported CA cert has no SKI, so derive the key identifier from the CA public key
+        aki = x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_cert.public_key())  # type: ignore[arg-type]
+    
     cert_builder = (
         cert_builder.add_extension(x509.SubjectAlternativeName(general_names=general_names), critical=san_critical)
         .add_extension(
@@ -124,6 +134,9 @@ def generate_cert_sync(  # pylint: disable=too-many-locals
             critical=True,
         )
         .add_extension(x509.ExtendedKeyUsage(usages=[x509.oid.ExtendedKeyUsageOID.CLIENT_AUTH, x509.oid.ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+        # https://datatracker.ietf.org/doc/html/rfc5280#section-4.2.1.2
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(csr.public_key()), critical=False)
+        .add_extension(aki, critical=False)
     )
 
     cert = cert_builder.sign(private_key=ca_key, algorithm=hashes.SHA512())  # type: ignore[arg-type]

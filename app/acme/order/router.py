@@ -10,11 +10,12 @@ from fastapi import APIRouter, Depends, Response, status
 from identifiers import parse_ip
 from jwcrypto.common import base64url_decode
 from logger import logger
-from pydantic import BaseModel, Field, StringConstraints, ValidationError, model_validator
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints, ValidationError, model_validator
 
 from ..certificate.service import SerialNumberConverter, check_csr
 from ..exceptions import ACMEException
 from ..middleware import RequestData, SignedRequest
+from .service import validate_dns_name
 
 # longest valid DNS name; also covers IPv6 literals (45 characters), bounds the regex input
 _MAX_IDENTIFIER_LENGTH = 253
@@ -26,7 +27,7 @@ class NewOrderDomain(BaseModel):
 
     @model_validator(mode='after')
     def check_identifier(self) -> 'NewOrderDomain':
-        if len(self.value) > _MAX_IDENTIFIER_LENGTH:
+        if len(self.value) > _MAX_IDENTIFIER_LENGTH:  # todo
             # enforced here (not via pydantic's max_length) so the client gets a clean ACME error
             # instead of a ValidationError escaping the ACME error handling
             raise ACMEException(

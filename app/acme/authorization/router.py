@@ -19,7 +19,7 @@ api = APIRouter(tags=['acme:authorization'])
 @api.post('/authorizations/{authz_id}')
 async def view_or_update_authorization(
     authz_id: str,
-    data: Annotated[RequestData[UpdateAuthzPayload | None], Depends(SignedRequest(UpdateAuthzPayload | None))],
+    data: Annotated[RequestData[UpdateAuthzPayload], Depends(SignedRequest(UpdateAuthzPayload))],
 ):
     async with db.transaction(readonly=True) as sql:
         record = await sql.record(

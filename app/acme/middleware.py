@@ -20,7 +20,7 @@ class RsaJwk(BaseModel):
 
 
 class EcJwk(BaseModel):
-    crv: Literal['P-256']
+    crv: Literal['P-256', 'P-384', 'P-521']
     x: Annotated[str, StringConstraints(min_length=1)]
     y: Annotated[str, StringConstraints(min_length=1)]
     kty: Literal['EC']
@@ -58,7 +58,7 @@ class Protected(BaseModel):
 class SignedRequest:  # pylint: disable=too-few-public-methods
     def __init__(
         self,
-        payload_model: BaseModel | None = None,
+        payload_model: type[BaseModel] | None = None,
         *,
         allow_new_account: bool = False,
         allow_blocked_account: bool = False,
@@ -110,7 +110,7 @@ class SignedRequest:  # pylint: disable=too-few-public-methods
             key.import_key(**key_data)
         elif self.allow_new_account:
             if not protected_data.jwk:
-                raise ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='badPublicKey', detail='JWK must be RSA or EC P-256')
+                raise ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='badPublicKey', detail='JWK must be RSA or EC P-256, P-384 or P-521')
             account_id = None
             key = jwcrypto.jwk.JWK()
             key.import_key(**protected_data.jwk.model_dump())
@@ -126,8 +126,9 @@ class SignedRequest:  # pylint: disable=too-few-public-methods
         except jwcrypto.jws.InvalidJWSSignature as exc:
             raise ACMEException(status_code=status.HTTP_403_FORBIDDEN, exctype='unauthorized', detail='signature check failed') from exc
 
-        if self.payload_model and payload:
-            payload_data = self.payload_model(**json.loads(base64url_decode(payload)))  # type: ignore[operator]
+        if self.payload_model:
+            decoded_payload = base64url_decode(payload) if payload else b'{}'
+            payload_data = self.payload_model(**(json.loads(decoded_payload)))
         else:
             payload_data = None
 
