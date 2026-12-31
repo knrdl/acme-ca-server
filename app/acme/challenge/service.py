@@ -44,6 +44,13 @@ def check_redirect(*, domain: str, response: httpx2.Response) -> None:
     if not response.is_redirect:
         return
 
+    logger.debug(
+        'redirect: %s -> %s (status %s)',
+        response.request.url if response.request is not None else None,
+        response.headers.get('location'),
+        response.status_code,
+    )
+
     if not redirect_is_allowed(domain=domain, response=response):
         location = response.headers.get('location')
         target = str(httpx2.URL(urljoin(str(response.request.url), location))) if location else '<missing Location>'
@@ -67,6 +74,7 @@ async def check_challenge_is_fulfilled(*, identifier_type: str = 'dns', domain: 
             timeout=CHALLENGE_VALIDATION_DEADLINE,
         )
     except asyncio.TimeoutError:
+        logger.debug('overall deadline of %ss exceeded for %s', CHALLENGE_VALIDATION_DEADLINE, domain)
         raise ACMEException(
             status_code=status.HTTP_400_BAD_REQUEST,
             exctype='connection',
@@ -76,6 +84,15 @@ async def check_challenge_is_fulfilled(*, identifier_type: str = 'dns', domain: 
 
 
 async def _check_challenge_is_fulfilled(*, identifier_type: str = 'dns', domain: str, token: str, jwk: jwcrypto.jwk.JWK, new_nonce: str | None = None):
+    url = f'http://{_challenge_host(identifier_type, domain)}:80/.well-known/acme-challenge/{token}'
+    logger.debug(
+        'start: type=%s domain=%s url=%s expected_body=%s',
+        identifier_type,
+        domain,
+        url,
+        f'{token}.{jwk.thumbprint()}',
+    )
+
     for attempt in range(3):  # 3x retry
         err: Literal[False] | ACMEException
         try:
@@ -95,7 +112,7 @@ async def _check_challenge_is_fulfilled(*, identifier_type: str = 'dns', domain:
                 limits=httpx2.Limits(max_connections=1, max_keepalive_connections=1),
                 event_hooks={'response': [check_redirect_hook]},
             ) as client:
-                async with client.stream('GET', f'http://{_challenge_host(identifier_type, domain)}:80/.well-known/acme-challenge/{token}') as res:
+                async with client.stream('GET', url) as res:
                     check_redirect(domain=domain, response=res)
                     response_body = bytearray()
                     response_too_large = False
@@ -105,6 +122,17 @@ async def _check_challenge_is_fulfilled(*, identifier_type: str = 'dns', domain:
                                 response_too_large = True
                                 break
                             response_body.extend(chunk)
+                    logger.debug(
+                        'attempt %s: final_url=%s status=%s http_version=%s history=%s headers=%s body=%s too_large=%s',
+                        attempt + 1,
+                        str(res.request.url) if getattr(res, 'history', None) else url,
+                        res.status_code,
+                        getattr(res, 'http_version', None),
+                        [(r.status_code, str(r.url)) for r in getattr(res, 'history', [])],
+                        dict(getattr(res, 'headers', {})),
+                        bytes(response_body)[:300],
+                        response_too_large,
+                    )
                 if res.status_code == 200 and not response_too_large and bytes(response_body).rstrip() == f'{token}.{jwk.thumbprint()}'.encode():
                     err = False
                 else:
@@ -114,18 +142,24 @@ async def _check_challenge_is_fulfilled(*, identifier_type: str = 'dns', domain:
                         detail='presented token does not match challenge',
                         new_nonce=new_nonce,
                     )
-        except httpx2.TimeoutException:
+        except httpx2.TimeoutException as exc:
+            logger.debug('attempt %s: timeout %r', attempt + 1, exc)
             err = ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='connection', detail='timeout', new_nonce=new_nonce)
-        except httpx2.TooManyRedirects:
+        except httpx2.TooManyRedirects as exc:
+            logger.debug('attempt %s: too many redirects %r', attempt + 1, exc)
             err = ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='incorrectResponse', detail='too many redirects', new_nonce=new_nonce)
-        except httpx2.ConnectError:
+        except httpx2.ConnectError as exc:
+            logger.debug('attempt %s: connect error %r (cause: %r)', attempt + 1, exc, exc.__cause__)
             err = ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='dns', detail='could not resolve address', new_nonce=new_nonce)
         except UnallowedRedirect:
             err = ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='incorrectResponse', detail='redirect is not allowed', new_nonce=new_nonce)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            logger.debug('attempt %s: unexpected error %r', attempt + 1, exc, exc_info=True)
             err = ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='serverInternal', detail='could not validate challenge', new_nonce=new_nonce)
         if err is False:
+            logger.debug('attempt %s: success for %s', attempt + 1, domain)
             return  # check successful
         if attempt < 2:
             await asyncio.sleep(3)
+    logger.debug('giving up for %s: %s', domain, err.value if hasattr(err, 'value') else err)
     raise err  # type: ignore[misc]
