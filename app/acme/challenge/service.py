@@ -161,5 +161,5 @@ async def _check_challenge_is_fulfilled(*, identifier_type: str = 'dns', domain:
             return  # check successful
         if attempt < 2:
             await asyncio.sleep(3)
-    logger.debug('giving up for %s: %s', domain, err.value if hasattr(err, 'value') else err)
+    logger.debug('giving up for %s: %s', domain, err.value if isinstance(err, ACMEException) else err)
     raise err  # type: ignore[misc]
