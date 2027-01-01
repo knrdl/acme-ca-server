@@ -258,50 +258,50 @@ async def finalize_order(response: Response, order_id: str, data: Annotated[Requ
     ordered_identifiers = [(identifier_type, value) for _, value, identifier_type in records]
     authz_ids = [authz_id for authz_id, _, _ in records]
 
-    csr_bytes = base64url_decode(data.payload.csr)
-
-    csr, csr_pem, subject, san_identifiers = await check_csr(csr_bytes, ordered_identifiers=ordered_identifiers, new_nonce=data.new_nonce)
-
-    err: None | ACMEException
+    err: None | ACMEException = None
 
     try:
+        try:
+            csr_bytes = base64url_decode(data.payload.csr)
+        except (ValueError, TypeError):
+            raise ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='badCSR', detail='invalid CSR encoding', new_nonce=data.new_nonce) from None
+        csr, csr_pem, subject, san_identifiers = await check_csr(csr_bytes, ordered_identifiers=ordered_identifiers, new_nonce=data.new_nonce)
         signed_cert = await ca_service.sign_csr(csr, subject, san_identifiers)
-        err = None
     except ACMEException as e:
         err = e
-    except Exception as e:  # noqa: BLE001
-        err = ACMEException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, exctype='serverInternal', detail=str(e), new_nonce=data.new_nonce)
+    except Exception:  # noqa: BLE001
+        err = ACMEException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, exctype='serverInternal', detail='internal server error', new_nonce=data.new_nonce)
         logger.warning('sign csr failed (account: %s)', data.account_id, exc_info=True)
 
-    if err is None:
-        cert_sn = SerialNumberConverter.int2hex(signed_cert.cert.serial_number)
-
+    if err:
         async with db.transaction() as sql:
-            not_valid_before, not_valid_after = await sql.record(
-                """
-                insert into certificates (serial_number, csr_pem, chain_pem, order_id, not_valid_before, not_valid_after)
-                values ($1, $2, $3, $4, $5, $6) returning not_valid_before, not_valid_after
-                """,
-                cert_sn,
-                csr_pem,
-                signed_cert.cert_chain_pem,
-                order_id,
-                signed_cert.cert.not_valid_before_utc,
-                signed_cert.cert.not_valid_after_utc,
-            )
-            order_status = await sql.value(
-                """update orders set status='valid' where id = $1 and status='processing' returning status""",
-                order_id,
-            )
-    else:
-        cert_sn = not_valid_before = not_valid_after = None
-        async with db.transaction() as sql:
-            order_status = await sql.value(
-                """update orders set status='invalid', error=row($2,$3) where id = $1 returning status""",
+            await sql.exec(
+                """update orders set status='invalid', error=row($2,$3) where id = $1""",
                 order_id,
                 err.exc_type,
                 err.detail,
             )
+        raise err
+
+    cert_sn = SerialNumberConverter.int2hex(signed_cert.cert.serial_number)
+
+    async with db.transaction() as sql:
+        not_valid_before, not_valid_after = await sql.record(
+            """
+            insert into certificates (serial_number, csr_pem, chain_pem, order_id, not_valid_before, not_valid_after)
+            values ($1, $2, $3, $4, $5, $6) returning not_valid_before, not_valid_after
+            """,
+            cert_sn,
+            csr_pem,
+            signed_cert.cert_chain_pem,
+            order_id,
+            signed_cert.cert.not_valid_before_utc,
+            signed_cert.cert.not_valid_after_utc,
+        )
+        order_status = await sql.value(
+            """update orders set status='valid' where id = $1 and status='processing' returning status""",
+            order_id,
+        )
 
     response.headers['Location'] = f'{settings.external_url}acme/orders/{order_id}'  # see #139
     return order_response(
@@ -313,5 +313,5 @@ async def finalize_order(response: Response, order_id: str, data: Annotated[Requ
         not_valid_before=not_valid_before,
         not_valid_after=not_valid_after,
         cert_serial_number=cert_sn,
-        error=err,
+        error=None,
     )

@@ -368,3 +368,39 @@ def test_should_not_gate_ip_identifiers_by_target_domain_regex(signed_request, d
 
     response = signed_request(directory['newOrder'], response.headers['Replay-Nonce'], {'identifiers': [{'type': 'ip', 'value': '192.0.2.1'}]}, account_id)
     assert response.status_code == 201, response.json()
+
+
+def test_should_reject_invalid_csr_and_mark_order_invalid(signed_request, directory):
+    import jwcrypto
+    from config import settings
+
+    response = signed_request(directory['newAccount'], signed_request.nonce, {})
+    account_id = response.headers['Location']
+    thumbprint = signed_request.account_jwk.thumbprint()
+    settings.acme.prevalidated_domains = {thumbprint: frozenset({'host1.example.org'})}
+    try:
+        response = signed_request(
+            directory['newOrder'],
+            response.headers['Replay-Nonce'],
+            {'identifiers': [{'type': 'dns', 'value': 'host1.example.org'}]},
+            account_id,
+        )
+        assert response.status_code == 201, response.json()
+        assert response.json()['status'] == 'ready', response.json()
+        order_url = response.headers['Location']
+
+        response = signed_request(
+            response.json()['finalize'],
+            response.headers['Replay-Nonce'],
+            {'csr': jwcrypto.common.base64url_encode(b'not a csr')},
+            account_id,
+        )
+        assert response.status_code == 400, response.json()
+        assert response.json() == {'type': 'urn:ietf:params:acme:error:badCSR', 'detail': 'invalid CSR'}
+        assert '/app/' not in response.text
+
+        response = signed_request(order_url, response.headers['Replay-Nonce'], '', account_id)
+        assert response.json()['status'] == 'invalid', response.json()
+        assert response.json()['error'] == {'type': 'urn:ietf:params:acme:error:badCSR', 'detail': 'invalid CSR'}
+    finally:
+        settings.acme.prevalidated_domains = {}

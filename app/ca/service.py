@@ -42,6 +42,29 @@ async def revoke_cert(serial_number: str, revocations: set[tuple[str, datetime]]
         await sql.exec("""update cas set crl_pem = $1 where active = true""", crl_pem)
 
 
+async def revoke_cert_transactional(serial_number: str) -> bool:
+    """Mark a certificate as revoked and rebuild the CRL atomically.
+
+    The active CA row is locked for the whole transaction so concurrent revocations and cronjob CRL rebuilds are serialized.
+    Returns False if the certificate was already revoked, True on success.
+    """
+    if not settings.ca.enabled:
+        raise RuntimeError('internal ca is not enabled (env var CA_ENABLED)! Please provide a custom ca implementation')
+    async with db.transaction() as sql:
+        ca_record = await sql.record("""select serial_number, cert_pem, key_pem_enc from cas where active = true for update""")
+        if not ca_record:
+            raise RuntimeError('internal ca is enabled but no CA certificate is registered and active')
+        ca_serial_number, cert_pem, key_pem_enc = ca_record
+        updated = await sql.exec("""update certificates set revoked_at = now() where serial_number = $1 and revoked_at is null""", serial_number)
+        if updated != 'UPDATE 1':
+            return False
+        revocations = {(sn, revoked_at) async for sn, revoked_at in sql("""select serial_number, revoked_at from certificates where revoked_at is not null""")}
+        ca_cert, ca_key = await asyncio.to_thread(load_ca_sync, cert_pem=cert_pem, key_pem_enc=key_pem_enc)
+        _, crl_pem = await asyncio.to_thread(build_crl_sync, ca_key=ca_key, ca_cert=ca_cert, revocations=revocations)
+        await sql.exec("""update cas set crl_pem = $1 where serial_number = $2""", crl_pem, ca_serial_number)
+    return True
+
+
 async def load_active_ca():
     async with db.transaction(readonly=True) as sql:
         cert_pem, key_pem_enc = await sql.record("""select cert_pem, key_pem_enc from cas where active = true""")

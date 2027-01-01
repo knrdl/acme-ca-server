@@ -6,8 +6,8 @@ import jwcrypto.jwk
 import jwcrypto.jws
 from config import settings
 from fastapi import Body, Header, Request, Response, status
-from jwcrypto.common import base64url_decode
-from pydantic import AnyHttpUrl, BaseModel, ConfigDict, StringConstraints, model_validator
+from jwcrypto.common import JWException, base64url_decode
+from pydantic import AnyHttpUrl, BaseModel, ConfigDict, StringConstraints, ValidationError, model_validator
 
 from .exceptions import ACMEException
 from .nonce import service as nonce_service
@@ -75,7 +75,7 @@ class SignedRequest:  # pylint: disable=too-few-public-methods
             return url.removeprefix('http://')
         return url
 
-    async def __call__(  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
+    async def __call__(  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals,too-many-statements
         self,
         request: Request,
         response: Response,
@@ -84,7 +84,10 @@ class SignedRequest:  # pylint: disable=too-few-public-methods
         signature: Annotated[str, StringConstraints(min_length=1)] = Body(...),
         payload: Annotated[str, StringConstraints(min_length=0)] = Body(...),
     ):
-        protected_data = Protected(**json.loads(base64url_decode(protected)))
+        try:
+            protected_data = Protected(**json.loads(base64url_decode(protected)))
+        except (ValueError, TypeError, ValidationError):
+            raise ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='malformed', detail='malformed protected header') from None
 
         # Scheme might be different because of reverse proxy forwarding
         if self._schemeless_url(str(protected_data.url)) != self._schemeless_url(str(request.url)):
@@ -107,28 +110,44 @@ class SignedRequest:  # pylint: disable=too-few-public-methods
             if not key_data:
                 raise ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='accountDoesNotExist', detail='unknown, deactivated or revoked account')
             key = jwcrypto.jwk.JWK()
-            key.import_key(**key_data)
+            try:
+                key.import_key(**key_data)
+            except (JWException, ValueError, TypeError):
+                raise ACMEException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, exctype='serverInternal', detail='stored account key is invalid') from None
         elif self.allow_new_account:
             if not protected_data.jwk:
                 raise ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='badPublicKey', detail='JWK must be RSA or EC P-256, P-384 or P-521')
             account_id = None
             key = jwcrypto.jwk.JWK()
-            key.import_key(**protected_data.jwk.model_dump())
+            try:
+                key.import_key(**protected_data.jwk.model_dump())
+            except (JWException, ValueError, TypeError):
+                raise ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='badPublicKey', detail='invalid public key') from None
         else:
             raise ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='accountDoesNotExist', detail='unknown account. not accepting new accounts')
 
         jws = jwcrypto.jws.JWS()
         if 'none' in jws.allowed_algs:
-            raise ValueError('"none" is a forbidden JWS algorithm!')
+            raise ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='badSignatureAlgorithm', detail='forbidden JWS algorithm')
         try:
             # signature is checked here
             jws.deserialize(await request.body(), key)
         except jwcrypto.jws.InvalidJWSSignature as exc:
             raise ACMEException(status_code=status.HTTP_403_FORBIDDEN, exctype='unauthorized', detail='signature check failed') from exc
+        except jwcrypto.jws.InvalidJWSOperation:
+            raise ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='badSignatureAlgorithm', detail='unsupported signature algorithm') from None
+        except (JWException, ValueError, TypeError):
+            raise ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='malformed', detail='malformed JWS object') from None
 
         if self.payload_model:
-            decoded_payload = base64url_decode(payload) if payload else b'{}'
-            payload_data = self.payload_model(**(json.loads(decoded_payload)))
+            try:
+                decoded_payload = base64url_decode(payload) if payload else b'{}'
+                payload_json = json.loads(decoded_payload)
+            except (ValueError, TypeError):
+                raise ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='malformed', detail='malformed request payload') from None
+            if not isinstance(payload_json, dict):
+                raise ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='malformed', detail='malformed request payload')
+            payload_data = self.payload_model(**payload_json)
         else:
             payload_data = None
 

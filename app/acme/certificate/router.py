@@ -2,6 +2,7 @@ from typing import Annotated
 
 import db
 from ca import service as ca_service
+from config import settings
 from fastapi import APIRouter, Depends, Header, Response, status
 from jwcrypto.common import base64url_decode
 from pydantic import BaseModel, StringConstraints
@@ -50,8 +51,11 @@ async def revoke_cert(data: Annotated[RequestData[RevokeCertPayload], Depends(Si
     """
     # this request might use account id or the account public key
     jwk_json: dict = data.key.export(as_dict=True)
-    cert_bytes = base64url_decode(data.payload.certificate)
-    cert = await parse_cert(cert_bytes)
+    try:
+        cert_bytes = base64url_decode(data.payload.certificate)
+    except (ValueError, TypeError):
+        raise ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='malformed', detail='invalid certificate', new_nonce=data.new_nonce) from None
+    cert = await parse_cert(cert_bytes, new_nonce=data.new_nonce)
     serial_number = SerialNumberConverter.int2hex(cert.serial_number)
     async with db.transaction(readonly=True) as sql:
         # a deactivated account should still be allowed to revoke its certificates, if the client still possesses the private key
@@ -70,15 +74,20 @@ async def revoke_cert(data: Annotated[RequestData[RevokeCertPayload], Depends(Si
         )
     if not ok:
         raise ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='alreadyRevoked', detail='cert already revoked or not accessible', new_nonce=data.new_nonce)
-    async with db.transaction(readonly=True) as sql:
-        revocation_list = [(sn, rev_at) async for sn, rev_at in sql("""select serial_number, revoked_at from certificates where revoked_at is not null""")]
-        revoked_at = await sql.value("""select now()""")
-    revocations = set(revocation_list)
-    revocations.add((serial_number, revoked_at))
-    await ca_service.revoke_cert(serial_number=serial_number, revocations=revocations)
-    async with db.transaction() as sql:
-        await sql.exec(
-            """update certificates set revoked_at = $2 where serial_number = $1 and revoked_at is null""",
-            serial_number,
-            revoked_at,
-        )
+    if settings.ca.enabled:
+        revoked = await ca_service.revoke_cert_transactional(serial_number=serial_number)
+        if not revoked:
+            raise ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='alreadyRevoked', detail='cert already revoked or not accessible', new_nonce=data.new_nonce)
+    else:
+        async with db.transaction(readonly=True) as sql:
+            revocation_list = [(sn, rev_at) async for sn, rev_at in sql("""select serial_number, revoked_at from certificates where revoked_at is not null""")]
+            revoked_at = await sql.value("""select now()""")
+        revocations = set(revocation_list)
+        revocations.add((serial_number, revoked_at))
+        await ca_service.revoke_cert(serial_number=serial_number, revocations=revocations)
+        async with db.transaction() as sql:
+            await sql.exec(
+                """update certificates set revoked_at = $2 where serial_number = $1 and revoked_at is null""",
+                serial_number,
+                revoked_at,
+            )

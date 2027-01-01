@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 import acme
 import ca
@@ -15,6 +16,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from logger import logger
 from pydantic import ValidationError
 
 
@@ -63,22 +65,28 @@ if settings.web.enabled:
 @app.exception_handler(HTTPException)
 @app.exception_handler(ACMEException)
 @app.exception_handler(Exception)
-async def acme_exception_handler(request: Request, exc: Exception):
+async def acme_exception_handler(request: Request, exc: Exception):  # pylint: disable=too-many-return-statements
     # custom exception handler for acme specific response format
     if request.url.path.startswith('/acme/') or isinstance(exc, ACMEException):
         if isinstance(exc, ACMEException):
             return await exc.as_response()
+        elif isinstance(exc, RequestValidationError):
+            return await ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='malformed', detail='malformed request').as_response()
         elif isinstance(exc, ValidationError):
             return await ACMEException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, exctype='malformed', detail=exc.json()).as_response()
         elif isinstance(exc, HTTPException):
-            return await ACMEException(status_code=exc.status_code, exctype='serverInternal', detail=str(exc.detail)).as_response()
+            acme_type: Literal['malformed', 'serverInternal'] = 'malformed' if exc.status_code < status.HTTP_500_INTERNAL_SERVER_ERROR else 'serverInternal'
+            detail = str(exc.detail) if exc.status_code < status.HTTP_500_INTERNAL_SERVER_ERROR else 'internal server error'
+            return await ACMEException(status_code=exc.status_code, exctype=acme_type, detail=detail).as_response()
         else:
-            return await ACMEException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, exctype='serverInternal', detail=str(exc)).as_response()
+            logger.exception('Unhandled error on %s', request.url.path)
+            return await ACMEException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, exctype='serverInternal', detail='internal server error').as_response()
     else:
         if isinstance(exc, HTTPException):
             return await http_exception_handler(request, exc)
         else:
-            return JSONResponse({'detail': str(exc)}, status_code=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            logger.exception('Unhandled error on %s', request.url.path)
+            return JSONResponse({'detail': 'internal server error'}, status_code=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
 app.include_router(acme.router)
