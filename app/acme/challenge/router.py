@@ -98,6 +98,16 @@ async def verify_challenge(response: Response, chal_id: str, data: Annotated[Req
                 )  # set order to ready if all authzs are valid
         else:
             acme_error = err
+            logger.info(
+                'challenge failed (challenge: %s, order: %s, account: %s, identifier: %s %s, reason: %s: %s)',
+                chal_id,
+                order_id,
+                data.account_id,
+                identifier_type,
+                identifier_value,
+                err.exc_type,
+                err.detail,
+            )
             async with db.transaction() as sql:
                 chal_status = await sql.value(
                     """update challenges set status = 'invalid', error=row($2,$3) where id = $1 returning status""",

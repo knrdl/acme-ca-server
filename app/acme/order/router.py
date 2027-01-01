@@ -293,6 +293,15 @@ async def finalize_order(response: Response, order_id: str, data: Annotated[Requ
                 """update orders set status='valid' where id = $1 and status='processing' returning status""",
                 order_id,
             )
+        logger.info(
+            'certificate issued (serial: %s, order: %s, account: %s, identifiers: %s, not valid before: %s, not valid after: %s)',
+            cert_sn,
+            order_id,
+            data.account_id,
+            ', '.join(f'{identifier_type}:{value}' for identifier_type, value in ordered_identifiers),
+            not_valid_before,
+            not_valid_after,
+        )
     else:
         cert_sn = not_valid_before = not_valid_after = None
         async with db.transaction() as sql:
