@@ -303,6 +303,16 @@ async def finalize_order(response: Response, order_id: str, data: Annotated[Requ
             order_id,
         )
 
+    logger.info(
+        'certificate issued (serial: %s, order: %s, account: %s, identifiers: %s, not valid before: %s, not valid after: %s)',
+        cert_sn,
+        order_id,
+        data.account_id,
+        ', '.join(f'{identifier_type}:{value}' for identifier_type, value in ordered_identifiers),
+        not_valid_before,
+        not_valid_after,
+    )
+
     response.headers['Location'] = f'{settings.external_url}acme/orders/{order_id}'  # see #139
     return order_response(
         status=order_status,
