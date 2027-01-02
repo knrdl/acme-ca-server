@@ -244,9 +244,6 @@ async def finalize_order(response: Response, order_id: str, data: Annotated[Requ
             )
             await sql.exec("""update authorizations set status='expired' where order_id = $1""", order_id)
         raise ACMEException(status_code=status.HTTP_403_FORBIDDEN, exctype='orderNotReady', detail='order expired', new_nonce=data.new_nonce)
-    else:
-        async with db.transaction() as sql:
-            await sql.exec("""update orders set status='processing' where id = $1 and status = 'ready'""", order_id)
 
     async with db.transaction(readonly=True) as sql:
         records = [
@@ -258,11 +255,21 @@ async def finalize_order(response: Response, order_id: str, data: Annotated[Requ
     ordered_identifiers = [(identifier_type, value) for _, value, identifier_type in records]
     authz_ids = [authz_id for authz_id, _, _ in records]
 
-    csr_bytes = base64url_decode(data.payload.csr)
+    try:
+        csr_bytes = base64url_decode(data.payload.csr)
+        csr, csr_pem, subject, san_identifiers = await check_csr(csr_bytes, ordered_identifiers=ordered_identifiers, new_nonce=data.new_nonce)
+        err = None
+    except ACMEException as e:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        logger.warning('check csr failed (account: %s)', data.account_id, exc_info=True)
+        raise ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='badCSR', detail='invalid CSR', new_nonce=data.new_nonce) from exc
 
-    csr, csr_pem, subject, san_identifiers = await check_csr(csr_bytes, ordered_identifiers=ordered_identifiers, new_nonce=data.new_nonce)
+    async with db.transaction() as sql:
+        await sql.exec("""update orders set status='processing' where id = $1 and status = 'ready'""", order_id)
 
-    err: None | ACMEException
+    # after the order is marked as processing no error should be returned by this endpoint but instead written as order failure reason
+    err: None | ACMEException = None
 
     try:
         signed_cert = await ca_service.sign_csr(csr, subject, san_identifiers)
@@ -270,7 +277,7 @@ async def finalize_order(response: Response, order_id: str, data: Annotated[Requ
     except ACMEException as e:
         err = e
     except Exception as e:  # noqa: BLE001
-        err = ACMEException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, exctype='serverInternal', detail=str(e), new_nonce=data.new_nonce)
+        err = ACMEException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, exctype='serverInternal', detail='internal server error', new_nonce=data.new_nonce)
         logger.warning('sign csr failed (account: %s)', data.account_id, exc_info=True)
 
     if err is None:

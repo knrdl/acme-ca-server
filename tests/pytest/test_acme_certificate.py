@@ -268,3 +268,19 @@ def test_should_not_confuse_dns_identifier_with_ip_san(monkeypatch):
 
     with pytest.raises(ACMEException, match='identifiers in CSR'):
         asyncio.run(check_csr(csr.public_bytes(Encoding.DER), ordered_identifiers=[('dns', '192.0.2.1')]))
+
+
+def test_should_return_malformed_for_invalid_certificate_on_revoke(signed_request, directory):
+    response = signed_request(directory['newAccount'], signed_request.nonce, {})
+    account_id = response.headers['Location']
+
+    response = signed_request(
+        directory['revokeCert'],
+        response.headers['Replay-Nonce'],
+        {'certificate': jwcrypto.common.base64url_encode(b'not a certificate')},
+        account_id,
+    )
+
+    assert response.status_code == 400
+    assert response.headers['Content-Type'] == 'application/problem+json'
+    assert response.json() == {'type': 'urn:ietf:params:acme:error:malformed', 'detail': 'invalid certificate'}
