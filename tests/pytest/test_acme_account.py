@@ -1,4 +1,8 @@
+import re
+from email.utils import parseaddr
+
 import jwcrypto.jwk
+import pytest
 
 _mail_address = 'mailto:dummy@example.com'
 
@@ -22,6 +26,56 @@ def test_should_accept_and_lowercase_uppercase_contact(signed_request, directory
 
     assert response.status_code == 200, response.json()
     assert response.json()['contact'] == ['mailto:user.name+tag@example.org']
+
+
+@pytest.mark.parametrize(
+    'contact',
+    [
+        'mailto:user@example.com (Name)',
+        'mailto:user@example.com\nBcc: victim@example.com',
+        'mailto:user@example.com\r\nX-Injected: 1',
+        'mailto:user name@example.com',
+        'mailto:user@@example.com',
+        'mailto:.user@example.com',
+        'mailto:user..name@example.com',
+        'mailto:user@example..com',
+        'mailto:user@-example.com',
+        'mailto:user@example-.com',
+        'mailto:user@',
+        'mailto:user@.local',
+        'mailto:user@example.com.',
+        'mailto:user@exam_ple.com',
+        'mailto:foo@example.com<bar@example.com>',
+        'tel:1234',
+    ],
+)
+def test_should_not_accept_malformed_or_non_mailto_contacts(signed_request, directory, contact):
+    response = signed_request(directory['newAccount'], signed_request.nonce, {'contact': [contact]})
+
+    assert response.status_code == 422
+    assert response.headers['Content-Type'] == 'application/problem+json'
+    assert response.json()['type'] == 'urn:ietf:params:acme:error:malformed'
+
+
+@pytest.mark.parametrize(
+    'contact',
+    [
+        'mailto:user@exam_ple.com',
+        'mailto:user!tag@example.com',
+    ],
+)
+def test_should_reject_contact_when_parseaddr_accepts_but_mail_regex_rejects(signed_request, directory, contact):
+    from acme.account.router import MAIL_ADDR_REGEX
+
+    value = contact.strip().lower()
+    assert value == f'mailto:{parseaddr(value)[1]}'
+    assert re.fullmatch(MAIL_ADDR_REGEX, value) is None
+
+    response = signed_request(directory['newAccount'], signed_request.nonce, {'contact': [contact]})
+
+    assert response.status_code == 422
+    assert response.headers['Content-Type'] == 'application/problem+json'
+    assert response.json()['type'] == 'urn:ietf:params:acme:error:malformed'
 
 
 def test_should_not_reflect_illegal_fields(signed_request, directory):
@@ -231,14 +285,7 @@ def test_should_reject_jws_with_signatures_array(testclient, signed_request, dir
         },
     )
     captured = json.loads(captured_jws.serialize())
-    forged_protected = base64url_encode(
-        json.dumps({
-            'alg': 'ES256',
-            'kid': account_url,
-            'nonce': signed_request.nonce,
-            'url': account_url,
-        }).encode()
-    )
+    forged_protected = base64url_encode(json.dumps({'alg': 'ES256', 'kid': account_url, 'nonce': signed_request.nonce, 'url': account_url}).encode())
     forged_body = {
         'protected': forged_protected,
         'payload': captured['payload'],

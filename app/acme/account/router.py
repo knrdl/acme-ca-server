@@ -1,3 +1,5 @@
+from email.utils import parseaddr
+import re
 import secrets
 from typing import Annotated, Any, Literal
 
@@ -13,9 +15,17 @@ from ..middleware import RequestData, SignedRequest
 
 TosAgreedType = Literal[True] if settings.acme.terms_of_service_url else (bool | None)
 
+MAIL_ADDR_REGEX = re.compile(r'^[a-z0-9_%+-]+(?:\.[a-z0-9_%+-]+)*@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$')
+
 
 def _normalize_contact(value: Any) -> Any:
-    return value.strip().lower() if isinstance(value, str) else value
+    if isinstance(value, str):
+        v = value.strip().lower()
+        parsed_addr = parseaddr(v)[1]
+        if v == f'mailto:{parsed_addr}' and re.fullmatch(MAIL_ADDR_REGEX, parsed_addr):
+            return v
+
+    raise ValueError('invalid contact')
 
 
 EmailType = Annotated[str, BeforeValidator(_normalize_contact), StringConstraints(pattern=settings.acme.mailto_target_regex_pattern)]
