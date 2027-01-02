@@ -79,14 +79,14 @@ async def acme_exception_handler(request: Request, exc: Exception):  # pylint: d
             detail = str(exc.detail) if exc.status_code < status.HTTP_500_INTERNAL_SERVER_ERROR else 'internal server error'
             return await ACMEException(status_code=exc.status_code, exctype=acme_type, detail=detail).as_response()
         else:
-            logger.exception('Unhandled error on %s', request.url.path)
+            logger.warning('Unhandled error on %s', request.url.path, exc_info=exc)
             return await ACMEException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, exctype='serverInternal', detail='internal server error').as_response()
     else:
         if isinstance(exc, HTTPException):
             return await http_exception_handler(request, exc)
         else:
-            logger.exception('Unhandled error on %s', request.url.path)
-            return JSONResponse({'detail': 'internal server error'}, status_code=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            logger.warning('Unhandled error on %s', request.url.path, exc_info=exc)
+            return JSONResponse({'detail': str(exc)}, status_code=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
 app.include_router(acme.router)

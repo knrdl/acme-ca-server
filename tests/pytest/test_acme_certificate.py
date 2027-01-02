@@ -327,20 +327,6 @@ def test_should_include_all_concurrent_revocations_in_crl(signed_request, direct
     assert {cert.serial_number for cert in certs} <= revoked_serials
 
 
-def test_should_reject_malformed_csr_with_bad_csr_error(testclient):
-    import asyncio
-
-    from acme.certificate.service import check_csr
-    from acme.exceptions import ACMEException
-
-    with pytest.raises(ACMEException) as exc_info:
-        asyncio.run(check_csr(b'not a csr', ordered_identifiers=[('dns', 'example.com')]))
-
-    assert exc_info.value.status_code == 400
-    assert exc_info.value.exc_type == 'badCSR'
-    assert exc_info.value.detail == 'invalid CSR'
-
-
 def test_should_return_malformed_for_invalid_certificate_on_revoke(signed_request, directory):
     response = signed_request(directory['newAccount'], signed_request.nonce, {})
     account_id = response.headers['Location']

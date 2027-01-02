@@ -53,9 +53,9 @@ async def revoke_cert(data: Annotated[RequestData[RevokeCertPayload], Depends(Si
     jwk_json: dict = data.key.export(as_dict=True)
     try:
         cert_bytes = base64url_decode(data.payload.certificate)
-    except (ValueError, TypeError):
-        raise ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='malformed', detail='invalid certificate', new_nonce=data.new_nonce) from None
-    cert = await parse_cert(cert_bytes, new_nonce=data.new_nonce)
+        cert = await parse_cert(cert_bytes)
+    except Exception as exc:
+        raise ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='malformed', detail='invalid certificate', new_nonce=data.new_nonce) from exc
     serial_number = SerialNumberConverter.int2hex(cert.serial_number)
     async with db.transaction(readonly=True) as sql:
         # a deactivated account should still be allowed to revoke its certificates, if the client still possesses the private key
