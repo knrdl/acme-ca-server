@@ -126,12 +126,21 @@ class SignedRequest:  # pylint: disable=too-few-public-methods
         else:
             raise ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='accountDoesNotExist', detail='unknown account. not accepting new accounts')
 
+        raw_obj = json.loads(await request.body())
+        if not isinstance(raw_obj, dict) or 'signatures' in raw_obj:
+            raise ACMEException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                exctype='malformed',
+                detail='only flattened JWS JSON serialization is allowed',
+            )
+
         jws = jwcrypto.jws.JWS()
         if 'none' in jws.allowed_algs:
             raise ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='badSignatureAlgorithm', detail='forbidden JWS algorithm')
         try:
-            # signature is checked here
-            jws.deserialize(await request.body(), key)
+            # Verify the same flattened fields used for URL, key, and nonce validation.
+            flattened_jws = json.dumps({'protected': protected, 'payload': payload, 'signature': signature})
+            jws.deserialize(flattened_jws, key)
         except jwcrypto.jws.InvalidJWSSignature as exc:
             raise ACMEException(status_code=status.HTTP_403_FORBIDDEN, exctype='unauthorized', detail='signature check failed') from exc
         except jwcrypto.jws.InvalidJWSOperation:

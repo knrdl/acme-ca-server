@@ -72,12 +72,12 @@ test -n "$TEST_NET_SUBNET"
 
 docker run -dit -e POSTGRES_PASSWORD=secret --name test_db --net test_net docker.io/postgres:16-alpine
 for _ in $(seq 1 30); do
-     if docker exec test_db pg_isready -U postgres >/dev/null 2>&1; then
+     if docker exec test_db pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1; then
           break
      fi
      sleep 1
 done
-docker exec test_db pg_isready -U postgres >/dev/null
+docker exec test_db pg_isready -U postgres -h 127.0.0.1 >/dev/null
 
 docker run -dit --name test_mail --net test_net -p "3000:80" docker.io/rnwood/smtp4dev
 echo See sent emails at http://localhost:3000

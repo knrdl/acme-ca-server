@@ -46,6 +46,20 @@ def test_should_reject_multiple_accounts_on_one_prevalidated_domain_line(testcli
         AcmeSettings(prevalidated_domains='acc1:host1.example.org,acc2:host2.example.org')
 
 
+@pytest.mark.parametrize(
+    'address',
+    [
+        'mailto:user@example.org',
+        'mailto:user.name+tag@sub.example.org',
+        'mailto:a@b.co',
+    ],
+)
+def test_default_mail_target_regex_accepts_valid_addresses(testclient, address):
+    from config import AcmeSettings
+
+    assert AcmeSettings().mailto_target_regex_pattern.fullmatch(address)
+
+
 @pytest.mark.parametrize('field', ['mail_target_regex', 'target_domain_regex'])
 def test_should_warn_about_regex_patterns_that_are_not_lowercase(field: Literal['mail_target_regex', 'target_domain_regex'], caplog):
     from config import AcmeSettings
