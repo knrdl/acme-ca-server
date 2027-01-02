@@ -1,19 +1,24 @@
 import secrets
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 import db
 import mail
 from config import settings
 from fastapi import APIRouter, Depends, Response, status
 from logger import logger
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, BeforeValidator, Field, StringConstraints
 
 from ..exceptions import ACMEException
 from ..middleware import RequestData, SignedRequest
 
 TosAgreedType = Literal[True] if settings.acme.terms_of_service_url else (bool | None)
 
-EmailType = Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True, pattern=settings.acme.mailto_target_regex_pattern)]
+
+def _normalize_contact(value: Any) -> Any:
+    return value.strip().lower() if isinstance(value, str) else value
+
+
+EmailType = Annotated[str, BeforeValidator(_normalize_contact), StringConstraints(pattern=settings.acme.mailto_target_regex_pattern)]
 
 ContactType = Annotated[list[EmailType], Field(min_length=1, max_length=1)]
 if not settings.acme.mail_required:

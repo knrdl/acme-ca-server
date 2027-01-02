@@ -87,7 +87,7 @@ class MailSettings(BaseSettings):
 class AcmeSettings(BaseSettings):
     terms_of_service_url: AnyHttpUrl | None = None
     validation_redirect_hosts: Annotated[frozenset[str], NoDecode] = frozenset()
-    mail_target_regex: Pattern = re.compile(r'[^@]+@[^@]+\.[^@]+')
+    mail_target_regex: Pattern = re.compile(r'[a-z0-9_%+-]+(?:\.[a-z0-9_%+-]+)*@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*')
     mail_required: bool = True
     # gates dns identifiers only (ip identifiers are gated by target_ip_subnets)
     target_domain_regex: Pattern = re.compile(r'[^\*]+\.[^\.]+')  # disallow wildcard
