@@ -9,7 +9,6 @@ from fastapi import Body, Header, Request, Response, status
 from jwcrypto.common import JWException, base64url_decode
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, StringConstraints, ValidationError, model_validator
 
-
 from .exceptions import ACMEException
 from .nonce import service as nonce_service
 

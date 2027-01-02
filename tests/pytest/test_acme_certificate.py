@@ -270,6 +270,63 @@ def test_should_not_confuse_dns_identifier_with_ip_san(monkeypatch):
         asyncio.run(check_csr(csr.public_bytes(Encoding.DER), ordered_identifiers=[('dns', '192.0.2.1')]))
 
 
+def test_should_include_all_concurrent_revocations_in_crl(signed_request, directory, db):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from config import settings
+
+    response = signed_request(directory['newAccount'], signed_request.nonce, {})
+    account_id = response.headers['Location']
+    thumbprint = signed_request.account_jwk.thumbprint()
+    domains = ['host1.example.org', 'host2.example.org']
+    settings.acme.prevalidated_domains = {thumbprint: frozenset(domains)}
+    try:
+        certs = []
+        for domain in domains:
+            response = signed_request(
+                directory['newOrder'],
+                signed_request.nonce,
+                {'identifiers': [{'type': 'dns', 'value': domain}]},
+                account_id,
+            )
+            assert response.status_code == 201, response.json()
+            assert response.json()['status'] == 'ready', response.json()
+            csr = build_csr([domain])
+            response = signed_request(
+                response.json()['finalize'],
+                response.headers['Replay-Nonce'],
+                {'csr': jwcrypto.common.base64url_encode(csr.public_bytes(Encoding.DER))},
+                account_id,
+            )
+            assert response.json()['status'] == 'valid', response.json()
+            response = signed_request(response.json()['certificate'], response.headers['Replay-Nonce'], {}, account_id)
+            certs.append(x509.load_pem_x509_certificate(response.content))
+    finally:
+        settings.acme.prevalidated_domains = {}
+
+    barrier = threading.Barrier(2)
+
+    def revoke(cert):
+        nonce = signed_request.nonce
+        barrier.wait(timeout=10)
+        return signed_request(
+            directory['revokeCert'],
+            nonce,
+            {'certificate': jwcrypto.common.base64url_encode(cert.public_bytes(Encoding.DER))},
+            account_id,
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        responses = list(executor.map(revoke, certs))
+
+    assert [response.status_code for response in responses] == [200, 200], [response.text for response in responses]
+    crl_pem = db.fetch_row("""select crl_pem from cas where active = true""")['crl_pem']
+    crl = x509.load_pem_x509_crl(crl_pem.encode())
+    revoked_serials = {entry.serial_number for entry in crl}
+    assert {cert.serial_number for cert in certs} <= revoked_serials
+
+
 def test_should_return_malformed_for_invalid_certificate_on_revoke(signed_request, directory):
     response = signed_request(directory['newAccount'], signed_request.nonce, {})
     account_id = response.headers['Location']

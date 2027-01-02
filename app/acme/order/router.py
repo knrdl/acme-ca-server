@@ -258,15 +258,19 @@ async def finalize_order(response: Response, order_id: str, data: Annotated[Requ
     try:
         csr_bytes = base64url_decode(data.payload.csr)
         csr, csr_pem, subject, san_identifiers = await check_csr(csr_bytes, ordered_identifiers=ordered_identifiers, new_nonce=data.new_nonce)
-        err = None
-    except ACMEException as e:
+    except ACMEException:
         raise
     except Exception as exc:  # noqa: BLE001
         logger.warning('check csr failed (account: %s)', data.account_id, exc_info=True)
         raise ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='badCSR', detail='invalid CSR', new_nonce=data.new_nonce) from exc
 
     async with db.transaction() as sql:
-        await sql.exec("""update orders set status='processing' where id = $1 and status = 'ready'""", order_id)
+        processing = await sql.value(
+            """update orders set status='processing' where id = $1 and status = 'ready' returning status""",
+            order_id,
+        )
+    if not processing:
+        raise ACMEException(status_code=status.HTTP_403_FORBIDDEN, exctype='orderNotReady', detail='order status is not ready', new_nonce=data.new_nonce)
 
     # after the order is marked as processing no error should be returned by this endpoint but instead written as order failure reason
     err: None | ACMEException = None
@@ -276,7 +280,7 @@ async def finalize_order(response: Response, order_id: str, data: Annotated[Requ
         err = None
     except ACMEException as e:
         err = e
-    except Exception as e:  # noqa: BLE001
+    except Exception:  # noqa: BLE001
         err = ACMEException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, exctype='serverInternal', detail='internal server error', new_nonce=data.new_nonce)
         logger.warning('sign csr failed (account: %s)', data.account_id, exc_info=True)
 
