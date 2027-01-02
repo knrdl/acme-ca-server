@@ -1,6 +1,6 @@
-from email.utils import parseaddr
 import re
 import secrets
+from email.utils import parseaddr
 from typing import Annotated, Any, Literal
 
 import db
