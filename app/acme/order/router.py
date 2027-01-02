@@ -244,10 +244,6 @@ async def finalize_order(response: Response, order_id: str, data: Annotated[Requ
             )
             await sql.exec("""update authorizations set status='expired' where order_id = $1""", order_id)
         raise ACMEException(status_code=status.HTTP_403_FORBIDDEN, exctype='orderNotReady', detail='order expired', new_nonce=data.new_nonce)
-    else:
-        async with db.transaction() as sql:
-            await sql.exec("""update orders set status='processing' where id = $1 and status = 'ready'""", order_id)
-
     async with db.transaction(readonly=True) as sql:
         records = [
             (authz_id, value, identifier_type)
@@ -258,14 +254,24 @@ async def finalize_order(response: Response, order_id: str, data: Annotated[Requ
     ordered_identifiers = [(identifier_type, value) for _, value, identifier_type in records]
     authz_ids = [authz_id for authz_id, _, _ in records]
 
+    # Validate the CSR before changing the order state. A bad CSR must leave the order ready so the client can retry with a corrected CSR (RFC 8555 §7.4).
+    try:
+        csr_bytes = base64url_decode(data.payload.csr)
+    except (ValueError, TypeError):
+        raise ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='badCSR', detail='invalid CSR encoding', new_nonce=data.new_nonce) from None
+    csr, csr_pem, subject, san_identifiers = await check_csr(csr_bytes, ordered_identifiers=ordered_identifiers, new_nonce=data.new_nonce)
+
+    async with db.transaction() as sql:
+        processing = await sql.value(
+            """update orders set status='processing' where id = $1 and status = 'ready' returning status""",
+            order_id,
+        )
+    if not processing:
+        raise ACMEException(status_code=status.HTTP_403_FORBIDDEN, exctype='orderNotReady', detail='order status is not ready', new_nonce=data.new_nonce)
+
     err: None | ACMEException = None
 
     try:
-        try:
-            csr_bytes = base64url_decode(data.payload.csr)
-        except (ValueError, TypeError):
-            raise ACMEException(status_code=status.HTTP_400_BAD_REQUEST, exctype='badCSR', detail='invalid CSR encoding', new_nonce=data.new_nonce) from None
-        csr, csr_pem, subject, san_identifiers = await check_csr(csr_bytes, ordered_identifiers=ordered_identifiers, new_nonce=data.new_nonce)
         signed_cert = await ca_service.sign_csr(csr, subject, san_identifiers)
     except ACMEException as e:
         err = e

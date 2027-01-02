@@ -370,9 +370,12 @@ def test_should_not_gate_ip_identifiers_by_target_domain_regex(signed_request, d
     assert response.status_code == 201, response.json()
 
 
-def test_should_reject_invalid_csr_and_mark_order_invalid(signed_request, directory):
+def test_should_reject_invalid_csr_and_keep_order_ready(signed_request, directory):
     import jwcrypto
     from config import settings
+    from cryptography.hazmat.primitives.serialization import Encoding
+
+    from .utils import build_csr
 
     response = signed_request(directory['newAccount'], signed_request.nonce, {})
     account_id = response.headers['Location']
@@ -388,9 +391,10 @@ def test_should_reject_invalid_csr_and_mark_order_invalid(signed_request, direct
         assert response.status_code == 201, response.json()
         assert response.json()['status'] == 'ready', response.json()
         order_url = response.headers['Location']
+        finalize_url = response.json()['finalize']
 
         response = signed_request(
-            response.json()['finalize'],
+            finalize_url,
             response.headers['Replay-Nonce'],
             {'csr': jwcrypto.common.base64url_encode(b'not a csr')},
             account_id,
@@ -400,7 +404,18 @@ def test_should_reject_invalid_csr_and_mark_order_invalid(signed_request, direct
         assert '/app/' not in response.text
 
         response = signed_request(order_url, response.headers['Replay-Nonce'], '', account_id)
-        assert response.json()['status'] == 'invalid', response.json()
-        assert response.json()['error'] == {'type': 'urn:ietf:params:acme:error:badCSR', 'detail': 'invalid CSR'}
+        assert response.json()['status'] == 'ready', response.json()
+        assert response.json().get('error') is None, response.json()
+
+        # the client may retry finalization with a corrected CSR
+        csr = build_csr(['host1.example.org'])
+        response = signed_request(
+            finalize_url,
+            response.headers['Replay-Nonce'],
+            {'csr': jwcrypto.common.base64url_encode(csr.public_bytes(Encoding.DER))},
+            account_id,
+        )
+        assert response.status_code == 200, response.json()
+        assert response.json()['status'] == 'valid', response.json()
     finally:
         settings.acme.prevalidated_domains = {}
