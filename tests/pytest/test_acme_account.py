@@ -11,6 +11,19 @@ def test_should_return_error_for_non_existing_accounts(signed_request, directory
     assert response.json()['type'] == 'urn:ietf:params:acme:error:accountDoesNotExist'
 
 
+def test_should_accept_and_lowercase_uppercase_contact(signed_request, directory):
+    response = signed_request(directory['newAccount'], signed_request.nonce, {'contact': ['MAILTO:USER@EXAMPLE.COM']})
+
+    assert response.status_code == 201, response.json()
+    assert response.json()['contact'] == ['mailto:user@example.com']
+
+    account_url = response.headers['Location']
+    response = signed_request(account_url, response.headers['Replay-Nonce'], {'contact': ['mailto:User.Name+Tag@Example.ORG']}, account_url)
+
+    assert response.status_code == 200, response.json()
+    assert response.json()['contact'] == ['mailto:user.name+tag@example.org']
+
+
 def test_should_not_reflect_illegal_fields(signed_request, directory):
     response = signed_request(directory['newAccount'], signed_request.nonce, {'contact': [_mail_address], 'unknown': 'dummy', 'onlyReturnExisting': False})
     assert response.status_code == 201
